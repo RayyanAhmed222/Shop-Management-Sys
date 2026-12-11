@@ -1,14 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Building2, UserPlus, Search, Phone, MapPin, Check, X, Wallet, RefreshCw } from "lucide-react";
+import {
+  Building2,
+  UserPlus,
+  Search,
+  Phone,
+  MapPin,
+  Check,
+  X,
+  Wallet,
+  RefreshCw,
+} from "lucide-react";
+import { useAuth, getStoredApiBaseUrl } from "../context/AuthContext.jsx";
 
 const POLL_INTERVAL_MS = 4000;
 const emptyForm = { name: "", phone: "", address: "" };
 
 export default function Suppliers() {
+  const { token, logout, serverUrl } = useAuth();
+
   const [suppliers, setSuppliers] = useState([]);
   const [form, setForm] = useState(emptyForm);
   const [search, setSearch] = useState("");
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isPaying, setIsPaying] = useState(false);
 
   // Payment Modal State
   const [payModal, setPayModal] = useState(null); // { id, name, balance }
@@ -18,39 +33,95 @@ export default function Suppliers() {
   const isFetchingRef = useRef(false);
   const payModalIdRef = useRef(null);
 
+  const activeBaseUrl = String(serverUrl || getStoredApiBaseUrl()).replace(
+    /\/+$/,
+    ""
+  );
+
   useEffect(() => {
     payModalIdRef.current = payModal?.id ?? null;
   }, [payModal]);
 
-  const load = useCallback(async ({ silent = false } = {}) => {
-    if (isFetchingRef.current) return;
-    isFetchingRef.current = true;
-    if (!silent) setIsSyncing(true);
+  const apiFetch = useCallback(
+    async (path, options = {}) => {
+      if (!token) {
+        throw new Error("Pehle login karein.");
+      }
+      if (!activeBaseUrl) {
+        throw new Error("Server URL set nahi hai.");
+      }
 
-    try {
-      const data = await window.electronAPI.suppliers.getAll();
-      const list = Array.isArray(data) ? data : [];
-      setSuppliers(list);
+      const res = await fetch(`${activeBaseUrl}${path}`, {
+        ...options,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+          ...(options.headers || {}),
+        },
+      });
 
-      const activePayId = payModalIdRef.current;
-      if (activePayId != null) {
-        const updatedSupplier = list.find((s) => String(s.Id) === String(activePayId));
-        if (updatedSupplier) {
-          setPayModal((prev) =>
-            prev ? { ...prev, name: updatedSupplier.Name, balance: updatedSupplier.Balance } : null
+      if (res.status === 401) {
+        logout();
+        throw new Error("Session expire ho gaya, dobara login karein.");
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.message || "Supplier API request fail ho gayi");
+      }
+
+      return data;
+    },
+    [token, activeBaseUrl, logout]
+  );
+
+  const load = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!token || isFetchingRef.current) return;
+      isFetchingRef.current = true;
+      if (!silent) setIsSyncing(true);
+
+      try {
+        const res = await apiFetch("/api/suppliers");
+        const rawData = Array.isArray(res?.suppliers)
+          ? res.suppliers
+          : Array.isArray(res?.data)
+          ? res.data
+          : Array.isArray(res)
+          ? res
+          : [];
+
+        setSuppliers(rawData);
+
+        const activePayId = payModalIdRef.current;
+        if (activePayId != null) {
+          const updatedSupplier = rawData.find(
+            (s) => String(s.Id) === String(activePayId)
           );
+          if (updatedSupplier) {
+            setPayModal((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    name: updatedSupplier.Name,
+                    balance: updatedSupplier.Balance,
+                  }
+                : null
+            );
+          }
         }
+      } catch (err) {
+        console.error("Failed to load suppliers:", err);
+        if (!silent) {
+          alert("Suppliers load nahi huay: " + (err?.message || err));
+        }
+      } finally {
+        isFetchingRef.current = false;
+        if (!silent) setIsSyncing(false);
       }
-    } catch (err) {
-      console.error("Failed to load suppliers:", err);
-      if (!silent) {
-        alert("Suppliers load nahi huay: " + err.message);
-      }
-    } finally {
-      isFetchingRef.current = false;
-      if (!silent) setIsSyncing(false);
-    }
-  }, []);
+    },
+    [apiFetch, token]
+  );
 
   useEffect(() => {
     load({ silent: false });
@@ -79,13 +150,30 @@ export default function Suppliers() {
   };
 
   const handleSave = async () => {
-    if (!form.name.trim()) return alert("Supplier ka naam likhna zaroori hai!");
+    if (isSaving) return;
+
+    const cleanName = form.name.trim();
+    if (!cleanName) return alert("Supplier ka naam likhna zaroori hai!");
+
+    const payload = {
+      name: cleanName,
+      phone: form.phone.trim(),
+      address: form.address.trim(),
+    };
+
+    setIsSaving(true);
     try {
-      await window.electronAPI.suppliers.add(form);
+      await apiFetch("/api/suppliers", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+
       setForm(emptyForm);
       await load({ silent: true });
     } catch (err) {
-      alert("Supplier save nahi hua: " + err.message);
+      alert("Supplier save nahi hua: " + (err?.message || err));
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -100,31 +188,42 @@ export default function Suppliers() {
   };
 
   const handleConfirmPayment = async () => {
+    if (isPaying || !payModal) return;
+
     const amount = Number(payAmount);
     if (!(amount > 0)) {
       return alert("Valid amount enter karo (0 se zyada)!");
     }
 
+    const payload = {
+      supplierId: Number(payModal.id),
+      amount,
+      note: payNote.trim() || "Cash Payment",
+    };
+
+    setIsPaying(true);
     try {
-      await window.electronAPI.suppliers.pay({
-        supplierId: Number(payModal.id),
-        amount: amount,
-        note: payNote.trim() || "Cash Payment",
+      await apiFetch("/api/suppliers/pay", {
+        method: "POST",
+        body: JSON.stringify(payload),
       });
 
       alert(`Rs. ${amount} ki payment ${payModal.name} ko record ho gayi!`);
       setPayModal(null);
       await load({ silent: true });
     } catch (err) {
-      alert("Payment save nahi hui: " + err.message);
+      alert("Payment save nahi hui: " + (err?.message || err));
+    } finally {
+      setIsPaying(false);
     }
   };
 
   const filtered = suppliers.filter((s) => {
-    const q = search.toLowerCase();
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
     return (
-      (s.Name && s.Name.toLowerCase().includes(q)) ||
-      (s.Phone && s.Phone.toLowerCase().includes(q))
+      (s.Name && String(s.Name).toLowerCase().includes(q)) ||
+      (s.Phone && String(s.Phone).toLowerCase().includes(q))
     );
   });
 
@@ -146,7 +245,8 @@ export default function Suppliers() {
           <button
             type="button"
             onClick={() => load({ silent: false })}
-            className="inline-flex items-center gap-1.5 text-xs font-bold bg-white hover:bg-neutral-50 text-neutral-700 px-3 py-2 rounded-xl border border-neutral-200 shadow-2xs transition-colors cursor-pointer"
+            disabled={isSyncing}
+            className="inline-flex items-center gap-1.5 text-xs font-bold bg-white hover:bg-neutral-50 text-neutral-700 px-3 py-2 rounded-xl border border-neutral-200 shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
             title="Refresh Suppliers Now"
           >
             <RefreshCw size={13} className={isSyncing ? "animate-spin" : ""} />
@@ -154,7 +254,8 @@ export default function Suppliers() {
           </button>
 
           <div className="text-xs font-bold bg-white px-3.5 py-2 rounded-xl border border-neutral-200 shadow-2xs">
-            Total Suppliers: <span className="text-black font-black">{suppliers.length}</span>
+            Total Suppliers:{" "}
+            <span className="text-black font-black">{suppliers.length}</span>
           </div>
         </div>
       </div>
@@ -168,7 +269,9 @@ export default function Suppliers() {
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
-            <label className="block text-[11px] font-bold text-neutral-500 uppercase mb-1">Supplier Name *</label>
+            <label className="block text-[11px] font-bold text-neutral-500 uppercase mb-1">
+              Supplier Name *
+            </label>
             <input
               type="text"
               name="name"
@@ -180,7 +283,9 @@ export default function Suppliers() {
           </div>
 
           <div>
-            <label className="block text-[11px] font-bold text-neutral-500 uppercase mb-1">Phone Number</label>
+            <label className="block text-[11px] font-bold text-neutral-500 uppercase mb-1">
+              Phone Number
+            </label>
             <input
               type="text"
               name="phone"
@@ -192,7 +297,9 @@ export default function Suppliers() {
           </div>
 
           <div>
-            <label className="block text-[11px] font-bold text-neutral-500 uppercase mb-1">Address / Market</label>
+            <label className="block text-[11px] font-bold text-neutral-500 uppercase mb-1">
+              Address / Market
+            </label>
             <input
               type="text"
               name="address"
@@ -208,10 +315,11 @@ export default function Suppliers() {
           <button
             type="button"
             onClick={handleSave}
-            className="flex items-center gap-2 bg-black hover:bg-neutral-800 text-white font-bold px-5 py-2.5 rounded-xl text-xs tracking-wide transition-all shadow-sm cursor-pointer"
+            disabled={isSaving}
+            className="flex items-center gap-2 bg-black hover:bg-neutral-800 text-white font-bold px-5 py-2.5 rounded-xl text-xs tracking-wide transition-all shadow-sm cursor-pointer disabled:opacity-50"
           >
             <Check size={15} />
-            Save Supplier
+            {isSaving ? "Saving..." : "Save Supplier"}
           </button>
         </div>
       </div>
@@ -224,7 +332,9 @@ export default function Suppliers() {
               <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 rounded-lg text-[10px] font-black uppercase tracking-wider">
                 Supplier Settlement
               </span>
-              <h3 className="text-base font-black text-emerald-900 mt-1">Pay Supplier: {payModal.name}</h3>
+              <h3 className="text-base font-black text-emerald-900 mt-1">
+                Pay Supplier: {payModal.name}
+              </h3>
             </div>
             <button
               type="button"
@@ -236,15 +346,22 @@ export default function Suppliers() {
           </div>
 
           <div className="bg-white p-4 rounded-xl border border-emerald-200 text-xs flex justify-between items-center">
-            <span className="text-neutral-500 font-medium">Current Payable Balance:</span>
+            <span className="text-neutral-500 font-medium">
+              Current Payable Balance:
+            </span>
             <span className="text-base font-black text-rose-600">
-              Rs. {Number(payModal.balance || 0).toLocaleString("en-PK", { minimumFractionDigits: 2 })}
+              Rs.{" "}
+              {Number(payModal.balance || 0).toLocaleString("en-PK", {
+                minimumFractionDigits: 2,
+              })}
             </span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11px] font-bold text-neutral-600 uppercase mb-1">Payment Amount (Rs.) *</label>
+              <label className="block text-[11px] font-bold text-neutral-600 uppercase mb-1">
+                Payment Amount (Rs.) *
+              </label>
               <input
                 type="number"
                 min="1"
@@ -257,7 +374,9 @@ export default function Suppliers() {
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold text-neutral-600 uppercase mb-1">Note / Slip # (Optional)</label>
+              <label className="block text-[11px] font-bold text-neutral-600 uppercase mb-1">
+                Note / Slip # (Optional)
+              </label>
               <input
                 type="text"
                 placeholder="e.g. Cash Receipt #42"
@@ -272,10 +391,11 @@ export default function Suppliers() {
             <button
               type="button"
               onClick={handleConfirmPayment}
-              className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-5 py-2.5 rounded-xl text-xs tracking-wide transition-all shadow-sm cursor-pointer"
+              disabled={isPaying}
+              className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-5 py-2.5 rounded-xl text-xs tracking-wide transition-all shadow-sm cursor-pointer disabled:opacity-50"
             >
               <Check size={15} />
-              Confirm Payment
+              {isPaying ? "Recording..." : "Confirm Payment"}
             </button>
             <button
               type="button"
@@ -291,7 +411,9 @@ export default function Suppliers() {
       {/* Supplier List Table Section */}
       <div className="bg-white rounded-2xl border border-neutral-200 p-6 shadow-2xs">
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-5">
-          <h3 className="text-sm font-black text-neutral-900 uppercase tracking-wider">Supplier Directory & Khata</h3>
+          <h3 className="text-sm font-black text-neutral-900 uppercase tracking-wider">
+            Supplier Directory & Khata
+          </h3>
 
           {/* Search Bar */}
           <div className="relative w-full sm:w-72">
@@ -322,8 +444,13 @@ export default function Suppliers() {
               </thead>
               <tbody className="divide-y divide-neutral-50 text-xs">
                 {filtered.map((s) => (
-                  <tr key={s.Id} className="hover:bg-neutral-50/60 transition-colors">
-                    <td className="py-3.5 px-4 font-bold text-neutral-900">{s.Name}</td>
+                  <tr
+                    key={s.Id}
+                    className="hover:bg-neutral-50/60 transition-colors"
+                  >
+                    <td className="py-3.5 px-4 font-bold text-neutral-900">
+                      {s.Name}
+                    </td>
                     <td className="py-3.5 px-4 text-neutral-600">
                       {s.Phone ? (
                         <span className="inline-flex items-center gap-1.5">
@@ -345,12 +472,17 @@ export default function Suppliers() {
                       )}
                     </td>
                     <td className="py-3.5 px-4 font-extrabold">
-                      <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold ${
-                        Number(s.Balance || 0) > 0
-                          ? "bg-rose-50 text-rose-600 border border-rose-100"
-                          : "bg-emerald-50 text-emerald-700 border border-emerald-100"
-                      }`}>
-                        Rs. {Number(s.Balance || 0).toLocaleString("en-PK", { minimumFractionDigits: 2 })}
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold ${
+                          Number(s.Balance || 0) > 0
+                            ? "bg-rose-50 text-rose-600 border border-rose-100"
+                            : "bg-emerald-50 text-emerald-700 border border-emerald-100"
+                        }`}
+                      >
+                        Rs.{" "}
+                        {Number(s.Balance || 0).toLocaleString("en-PK", {
+                          minimumFractionDigits: 2,
+                        })}
                       </span>
                     </td>
                     <td className="py-3.5 px-4 text-right">
@@ -369,8 +501,12 @@ export default function Suppliers() {
           </div>
         ) : (
           <div className="py-12 text-center bg-neutral-50/60 rounded-xl border border-dashed border-neutral-200">
-            <p className="text-xs font-bold text-neutral-600">Koi supplier nahi mila!</p>
-            <p className="text-[11px] text-neutral-400 mt-0.5">Upar form se naya supplier add karein.</p>
+            <p className="text-xs font-bold text-neutral-600">
+              Koi supplier nahi mila!
+            </p>
+            <p className="text-[11px] text-neutral-400 mt-0.5">
+              Upar form se naya supplier add karein.
+            </p>
           </div>
         )}
       </div>

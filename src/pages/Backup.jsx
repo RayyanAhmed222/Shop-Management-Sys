@@ -1,7 +1,10 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { Database, Download, RefreshCw } from "lucide-react";
+import { useAuth, getStoredApiBaseUrl } from "../context/AuthContext.jsx";
 
 export default function Backup() {
+  const { token, logout, serverUrl } = useAuth();
+
   const [loading, setLoading] = useState(false);
   const [lastBackup, setLastBackup] = useState("");
   const [restoreNotice, setRestoreNotice] = useState("");
@@ -10,6 +13,44 @@ export default function Backup() {
   const [filePath, setFilePath] = useState("C:\\ShopBackups\\");
   const [adminUser, setAdminUser] = useState("sa");
   const [adminPassword, setAdminPassword] = useState("");
+
+  const activeBaseUrl = String(serverUrl || getStoredApiBaseUrl()).replace(
+    /\/+$/,
+    ""
+  );
+
+  const apiFetch = useCallback(
+    async (path, options = {}) => {
+      if (!token) {
+        throw new Error("Pehle login karein.");
+      }
+      if (!activeBaseUrl) {
+        throw new Error("Server URL set nahi hai.");
+      }
+
+      const res = await fetch(`${activeBaseUrl}${path}`, {
+        ...options,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+          ...(options.headers || {}),
+        },
+      });
+
+      if (res.status === 401) {
+        logout();
+        throw new Error("Session expire ho gaya, dobara login karein.");
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.message || "Backup API request fail ho gayi.");
+      }
+
+      return data;
+    },
+    [token, activeBaseUrl, logout]
+  );
 
   const openRestoreModal = () => {
     setAdminPassword("");
@@ -26,10 +67,15 @@ export default function Backup() {
     try {
       setLoading(true);
       setRestoreNotice("");
-      const savedPath = await window.electronAPI.backup.create();
+
+      const res = await apiFetch("/api/backup/create", { method: "POST" });
+      const savedPath = res?.filePath || res?.data?.filePath || "";
+
       if (savedPath) {
         setLastBackup(savedPath);
         alert("Backup server PC par save ho gaya!\n\n" + savedPath);
+      } else {
+        alert("Backup server PC par create ho gaya.");
       }
     } catch (err) {
       alert("Error: " + (err?.message || "Backup nahi ban saka."));
@@ -54,24 +100,37 @@ export default function Backup() {
       return;
     }
 
+    const payload = {
+      filePath: filePath.trim(),
+      adminUser: adminUser.trim(),
+      adminPassword,
+    };
+
     try {
       setLoading(true);
-      const success = await window.electronAPI.backup.restore({
-        filePath: filePath.trim(),
-        adminUser: adminUser.trim(),
-        adminPassword,
+
+      const res = await apiFetch("/api/backup/restore", {
+        method: "POST",
+        body: JSON.stringify(payload),
       });
+
+      const success = Boolean(res?.success ?? res?.restored);
+
       if (success) {
         setRestoreNotice(
           "Database kamyabi se restore ho gaya! Fresh connection ke liye app band karke dobara kholein."
         );
         setShowRestore(false);
-        alert("Database kamyabi se restore ho gaya! App band karke dobara kholein.");
+        alert(
+          "Database kamyabi se restore ho gaya! App band karke dobara kholein."
+        );
+      } else {
+        throw new Error(res?.message || "Restore complete nahi ho saka.");
       }
     } catch (err) {
       alert("Error: " + (err?.message || "Restore nahi ho saka."));
     } finally {
-      setAdminPassword(""); // password yaad nahi rakhna
+      setAdminPassword("");
       setLoading(false);
     }
   };
@@ -100,12 +159,18 @@ export default function Backup() {
         {/* Backup Card */}
         <div className="bg-white p-6 rounded-2xl border border-neutral-200 shadow-2xs flex flex-col justify-between border-t-4 border-t-emerald-500">
           <div>
-            <h3 className="text-base font-black text-neutral-900 mb-2">Create Backup</h3>
+            <h3 className="text-base font-black text-neutral-900 mb-2">
+              Create Backup
+            </h3>
             <p className="text-xs text-neutral-500 leading-relaxed mb-3">
               Database ki aik{" "}
-              <code className="bg-neutral-100 px-1.5 py-0.5 rounded text-neutral-700 font-mono">.bak</code>{" "}
+              <code className="bg-neutral-100 px-1.5 py-0.5 rounded text-neutral-700 font-mono">
+                .bak
+              </code>{" "}
               file <b>server PC</b> ke{" "}
-              <code className="bg-neutral-100 px-1.5 py-0.5 rounded text-neutral-700 font-mono">C:\ShopBackups</code>{" "}
+              <code className="bg-neutral-100 px-1.5 py-0.5 rounded text-neutral-700 font-mono">
+                C:\ShopBackups
+              </code>{" "}
               folder mein save hogi.
             </p>
             {lastBackup && (
@@ -128,10 +193,14 @@ export default function Backup() {
         {/* Restore Card */}
         <div className="bg-white p-6 rounded-2xl border border-neutral-200 shadow-2xs flex flex-col justify-between border-t-4 border-t-rose-500">
           <div>
-            <h3 className="text-base font-black text-neutral-900 mb-2">Restore Database</h3>
+            <h3 className="text-base font-black text-neutral-900 mb-2">
+              Restore Database
+            </h3>
             <p className="text-xs text-neutral-500 leading-relaxed mb-6">
               Server PC par pehle se bani hui{" "}
-              <code className="bg-neutral-100 px-1.5 py-0.5 rounded text-neutral-700 font-mono">.bak</code>{" "}
+              <code className="bg-neutral-100 px-1.5 py-0.5 rounded text-neutral-700 font-mono">
+                .bak
+              </code>{" "}
               file ka path de kar data wapas restore karein. Is ke liye admin password chahiye hoga.
             </p>
           </div>
@@ -159,7 +228,9 @@ export default function Backup() {
             className="bg-white rounded-2xl border border-neutral-200 shadow-xl p-6 w-full max-w-md space-y-4 border-t-4 border-t-rose-500"
           >
             <div>
-              <h3 className="text-base font-black text-neutral-900">Restore Database</h3>
+              <h3 className="text-base font-black text-neutral-900">
+                Restore Database
+              </h3>
               <p className="text-xs text-neutral-400 mt-0.5">
                 Admin ki details sirf is restore ke liye use hongi, save nahi hongi.
               </p>

@@ -1,25 +1,31 @@
 import React, { useState } from 'react';
+import { useAuth } from '../context/AuthContext.jsx';
 
-const Navbar = ({ onResetConnection }) => {
-  const [resetting, setResetting] = useState(false);
+function getInitials(nameOrUsername = '') {
+  const clean = String(nameOrUsername).trim();
+  if (!clean) return 'U';
+  const parts = clean.split(/\s+/);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return clean.slice(0, 2).toUpperCase();
+}
 
-  const handleLogout = async () => {
-    if (resetting) return;
-    setResetting(true);
+const Navbar = () => {
+  const { user, logout } = useAuth();
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  const displayName = user?.fullName || user?.username || 'User';
+  const roleLabel = user?.role === 'admin' ? 'Administrator' : 'POS Staff';
+  const initials = getInitials(displayName);
+
+  const handleLogout = () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
     try {
-      if (window.electronAPI?.dbConfig?.reset) {
-        await window.electronAPI.dbConfig.reset();
-      }
-      if (onResetConnection) {
-        onResetConnection();
-      } else {
-        window.location.reload();
-      }
-    } catch (err) {
-      console.error("Logout/reset error:", err);
-      window.location.reload();
+      logout();
     } finally {
-      setResetting(false);
+      setLoggingOut(false);
     }
   };
 
@@ -35,23 +41,24 @@ const Navbar = ({ onResetConnection }) => {
       </div>
 
       <div className="flex items-center gap-4">
-
         <div className="flex items-center gap-3 pl-3 border-l border-neutral-200">
           <div className="w-9 h-9 rounded-xl bg-neutral-900 text-white font-black flex items-center justify-center text-xs shadow-sm">
-            RA
+            {initials}
           </div>
           <div className="hidden sm:block">
-            <p className="text-xs font-black text-neutral-900">Rayyan Ahmed</p>
-            <p className="text-[10px] text-neutral-400 font-bold uppercase tracking-wider">Administrator</p>
+            <p className="text-xs font-black text-neutral-900">{displayName}</p>
+            <p className="text-[10px] text-neutral-400 font-bold uppercase tracking-wider">
+              {roleLabel}
+            </p>
           </div>
 
           <button
             type="button"
             onClick={handleLogout}
-            disabled={resetting}
+            disabled={loggingOut}
             className="ml-2 px-3 py-1.5 rounded-xl text-xs font-bold border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 disabled:opacity-50 cursor-pointer"
           >
-            {resetting ? 'Resetting...' : 'Logout'}
+            {loggingOut ? 'Logging out...' : 'Logout'}
           </button>
         </div>
       </div>

@@ -12,6 +12,7 @@ import {
   Building2,
   ShoppingBag,
 } from "lucide-react";
+import { useAuth, getStoredApiBaseUrl } from "../context/AuthContext.jsx";
 
 const POLL_INTERVAL_MS = 4000;
 
@@ -27,6 +28,8 @@ const emptyForm = {
 };
 
 export default function InventoryAndPurchases() {
+  const { token, logout, serverUrl } = useAuth();
+
   const [products, setProducts] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
   const [purchases, setPurchases] = useState([]);
@@ -39,31 +42,96 @@ export default function InventoryAndPurchases() {
 
   const isFetchingRef = useRef(false);
 
-  const loadAll = useCallback(async ({ silent = false } = {}) => {
-    if (isFetchingRef.current) return;
-    isFetchingRef.current = true;
-    if (!silent) setIsSyncing(true);
+  const activeBaseUrl = String(serverUrl || getStoredApiBaseUrl()).replace(
+    /\/+$/,
+    ""
+  );
 
-    try {
-      const [prodData, suppData, purData] = await Promise.all([
-        window.electronAPI.products.getAll(),
-        window.electronAPI.suppliers.getAll(),
-        window.electronAPI.purchases.getAll(),
-      ]);
-
-      setProducts(Array.isArray(prodData) ? prodData : []);
-      setSuppliers(Array.isArray(suppData) ? suppData : []);
-      setPurchases(Array.isArray(purData) ? purData : []);
-    } catch (err) {
-      console.error("Failed to load inventory & purchases:", err);
-      if (!silent) {
-        alert("Data load nahi hua: " + err.message);
+  const apiFetch = useCallback(
+    async (path, options = {}) => {
+      if (!token) {
+        throw new Error("Pehle login karein.");
       }
-    } finally {
-      isFetchingRef.current = false;
-      if (!silent) setIsSyncing(false);
-    }
-  }, []);
+      if (!activeBaseUrl) {
+        throw new Error("Server URL set nahi hai.");
+      }
+
+      const res = await fetch(`${activeBaseUrl}${path}`, {
+        ...options,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+          ...(options.headers || {}),
+        },
+      });
+
+      if (res.status === 401) {
+        logout();
+        throw new Error("Session expire ho gaya, dobara login karein.");
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.message || "API request fail ho gayi");
+      }
+
+      return data;
+    },
+    [token, activeBaseUrl, logout]
+  );
+
+  const loadAll = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!token || isFetchingRef.current) return;
+      isFetchingRef.current = true;
+      if (!silent) setIsSyncing(true);
+
+      try {
+        const [prodRes, suppRes, purRes] = await Promise.all([
+          apiFetch("/api/products"),
+          apiFetch("/api/suppliers"),
+          apiFetch("/api/purchases"),
+        ]);
+
+        const nextProducts = Array.isArray(prodRes?.products)
+          ? prodRes.products
+          : Array.isArray(prodRes?.data)
+          ? prodRes.data
+          : Array.isArray(prodRes)
+          ? prodRes
+          : [];
+
+        const nextSuppliers = Array.isArray(suppRes?.suppliers)
+          ? suppRes.suppliers
+          : Array.isArray(suppRes?.data)
+          ? suppRes.data
+          : Array.isArray(suppRes)
+          ? suppRes
+          : [];
+
+        const nextPurchases = Array.isArray(purRes?.purchases)
+          ? purRes.purchases
+          : Array.isArray(purRes?.data)
+          ? purRes.data
+          : Array.isArray(purRes)
+          ? purRes
+          : [];
+
+        setProducts(nextProducts);
+        setSuppliers(nextSuppliers);
+        setPurchases(nextPurchases);
+      } catch (err) {
+        console.error("Failed to load inventory & purchases:", err);
+        if (!silent) {
+          alert("Data load nahi hua: " + (err?.message || err));
+        }
+      } finally {
+        isFetchingRef.current = false;
+        if (!silent) setIsSyncing(false);
+      }
+    },
+    [apiFetch, token]
+  );
 
   useEffect(() => {
     loadAll({ silent: false });
@@ -119,22 +187,26 @@ export default function InventoryAndPurchases() {
 
     try {
       if (editingId) {
-        await window.electronAPI.products.update({
+        const payload = {
           id: editingId,
           name: cleanName,
           barcode: form.barcode.trim() || null,
           costPrice,
           salePrice,
           stock,
+        };
+
+        await apiFetch(`/api/products/${editingId}`, {
+          method: "PUT",
+          body: JSON.stringify(payload),
         });
+
         alert("Product update ho gaya!");
       } else {
         if (!form.supplierId) {
-          setIsSaving(false);
           return alert("Supplier select karna zaroori hai!");
         }
         if (!(stock > 0)) {
-          setIsSaving(false);
           return alert("Stock / Quantity 1 ya us se zyada likhein!");
         }
 
@@ -150,11 +222,10 @@ export default function InventoryAndPurchases() {
           note: form.note.trim() || null,
         };
 
-        if (typeof window.electronAPI.products.addWithPurchase === "function") {
-          await window.electronAPI.products.addWithPurchase(payload);
-        } else {
-          await window.electronAPI.purchases.add(payload);
-        }
+        await apiFetch("/api/products/with-purchase", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
 
         alert("Product create aur Purchase entry dono save ho gayi!");
       }
@@ -190,7 +261,8 @@ export default function InventoryAndPurchases() {
     if (!confirm("Kya aap waqai is product ko delete karna chahte hain?")) return;
 
     try {
-      await window.electronAPI.products.delete(id);
+      await apiFetch(`/api/products/${id}`, { method: "DELETE" });
+
       if (editingId === id) cancelEdit();
       await loadAll({ silent: true });
     } catch (err) {
@@ -199,9 +271,10 @@ export default function InventoryAndPurchases() {
   };
 
   const filteredProducts = products.filter((p) => {
-    const q = search.toLowerCase();
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
     return (
-      (p.Name && p.Name.toLowerCase().includes(q)) ||
+      (p.Name && String(p.Name).toLowerCase().includes(q)) ||
       (p.Barcode && String(p.Barcode).toLowerCase().includes(q))
     );
   });
@@ -224,7 +297,8 @@ export default function InventoryAndPurchases() {
           <button
             type="button"
             onClick={() => loadAll({ silent: false })}
-            className="inline-flex items-center gap-1.5 text-xs font-bold bg-white hover:bg-neutral-50 text-neutral-700 px-3 py-2 rounded-xl border border-neutral-200 shadow-2xs transition-colors cursor-pointer"
+            disabled={isSyncing}
+            className="inline-flex items-center gap-1.5 text-xs font-bold bg-white hover:bg-neutral-50 text-neutral-700 px-3 py-2 rounded-xl border border-neutral-200 shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
             title="Refresh Now"
           >
             <RefreshCw size={13} className={isSyncing ? "animate-spin" : ""} />
@@ -347,7 +421,7 @@ export default function InventoryAndPurchases() {
         {!editingId && (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-neutral-100">
             <div>
-              <label className="block text-[11px] font-bold text-neutral-500 uppercase mb-1 flex items-center gap-1">
+              <label className="text-[11px] font-bold text-neutral-500 uppercase mb-1 flex items-center gap-1">
                 <Building2 size={12} /> Select Supplier *
               </label>
               <select

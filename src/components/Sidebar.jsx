@@ -3,30 +3,36 @@ import { NavLink } from 'react-router-dom';
 import {
     LayoutDashboard,
     ShoppingCart,
-    Package,
     Users,
     BookOpenCheck,
     ShoppingBag,
     Building2,
+    UserCog,
     ReceiptText,
     TrendingUp,
     History,
     DatabaseBackup
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext.jsx';
+
+const ALL_NAV_ITEMS = [
+    { name: 'Dashboard', path: '/', icon: LayoutDashboard, roles: ['admin'] },
+    { name: 'Point of Sale', path: '/pos', icon: ShoppingCart, roles: ['admin', 'user'] },
+    { name: 'Customers', path: '/customers', icon: Users, roles: ['admin'] },
+    { name: 'Udhaar Ledger', path: '/udhaar', icon: BookOpenCheck, roles: ['admin'] },
+    { name: 'Purchases & Stocks', path: '/purchases', icon: ShoppingBag, roles: ['admin'] },
+    { name: 'Suppliers', path: '/suppliers', icon: Building2, roles: ['admin'] },
+    { name: 'Users & Staff', path: '/users', icon: UserCog, roles: ['admin'] },
+    { name: 'Expenses', path: '/expenses', icon: ReceiptText, roles: ['admin'] },
+    { name: 'Reports', path: '/reports', icon: TrendingUp, roles: ['admin'] },
+    { name: 'Invoice History', path: '/history', icon: History, roles: ['admin', 'user'] },
+    { name: 'Backup & Restore', path: '/backup', icon: DatabaseBackup, roles: ['admin'] },
+];
 
 const Sidebar = () => {
-    const navItems = [
-        { name: 'Dashboard', path: '/', icon: LayoutDashboard },
-        { name: 'Point of Sale', path: '/pos', icon: ShoppingCart },
-        { name: 'Customers', path: '/customers', icon: Users },
-        { name: 'Udhaar Ledger', path: '/udhaar', icon: BookOpenCheck },
-        { name: 'Purchases & Stocks', path: '/purchases', icon: ShoppingBag },
-        { name: 'Suppliers', path: '/suppliers', icon: Building2 },
-        { name: 'Expenses', path: '/expenses', icon: ReceiptText },
-        { name: 'Reports', path: '/reports', icon: TrendingUp },
-        { name: 'Invoice History', path: '/history', icon: History },
-        { name: 'Backup & Restore', path: '/backup', icon: DatabaseBackup },
-    ];
+    const { role } = useAuth();
+
+    const navItems = ALL_NAV_ITEMS.filter((item) => item.roles.includes(role));
 
     return (
         <aside className="

@@ -10,10 +10,13 @@ import {
   FileText,
   RefreshCw,
 } from "lucide-react";
+import { useAuth, getStoredApiBaseUrl } from "../context/AuthContext.jsx";
 
 const POLL_INTERVAL_MS = 4000;
 
 export default function Udhaar() {
+  const { token, logout, serverUrl } = useAuth();
+
   const [balances, setBalances] = useState([]);
   const [selected, setSelected] = useState(null);
   const [ledger, setLedger] = useState([]);
@@ -22,9 +25,15 @@ export default function Udhaar() {
   const [note, setNote] = useState("");
   const [search, setSearch] = useState("");
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
 
   const isFetchingRef = useRef(false);
   const selectedIdRef = useRef(null);
+
+  const activeBaseUrl = String(serverUrl || getStoredApiBaseUrl()).replace(
+    /\/+$/,
+    ""
+  );
 
   const getCustomerId = (c) => c?.Id ?? c?.CustomerId ?? null;
 
@@ -32,35 +41,93 @@ export default function Udhaar() {
     selectedIdRef.current = getCustomerId(selected);
   }, [selected]);
 
-  const loadLedger = useCallback(async (customerId) => {
-    if (customerId == null) return;
-    try {
-      const data = await window.electronAPI.udhaar.getLedger(customerId);
-      if (selectedIdRef.current === customerId) {
-        setLedger(Array.isArray(data) ? data : []);
+  const apiFetch = useCallback(
+    async (path, options = {}) => {
+      if (!token) {
+        throw new Error("Pehle login karein.");
       }
-    } catch (err) {
-      console.error("Failed to load ledger:", err);
-    }
-  }, []);
+      if (!activeBaseUrl) {
+        throw new Error("Server URL set nahi hai.");
+      }
+
+      const res = await fetch(`${activeBaseUrl}${path}`, {
+        ...options,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+          ...(options.headers || {}),
+        },
+      });
+
+      if (res.status === 401) {
+        logout();
+        throw new Error("Session expire ho gaya, dobara login karein.");
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.message || "Udhaar API request fail ho gayi");
+      }
+
+      return data;
+    },
+    [token, activeBaseUrl, logout]
+  );
+
+  const fetchBalancesList = useCallback(async () => {
+    const res = await apiFetch("/api/udhaar/balances");
+    const rawData = Array.isArray(res?.balances)
+      ? res.balances
+      : Array.isArray(res?.data)
+      ? res.data
+      : Array.isArray(res)
+      ? res
+      : [];
+
+    return rawData.map((c, idx) => ({
+      ...c,
+      Id: getCustomerId(c) ?? `cust-${idx}`,
+    }));
+  }, [apiFetch]);
+
+  const loadLedger = useCallback(
+    async (customerId) => {
+      if (customerId == null) return;
+      try {
+        const res = await apiFetch(`/api/udhaar/ledger/${customerId}`);
+        const rawLedger = Array.isArray(res?.ledger)
+          ? res.ledger
+          : Array.isArray(res?.data)
+          ? res.data
+          : Array.isArray(res)
+          ? res
+          : [];
+
+        if (selectedIdRef.current === customerId) {
+          setLedger(rawLedger);
+        }
+      } catch (err) {
+        console.error("Failed to load ledger:", err);
+      }
+    },
+    [apiFetch]
+  );
 
   const loadBalances = useCallback(
     async ({ silent = false } = {}) => {
-      if (isFetchingRef.current) return;
+      if (!token || isFetchingRef.current) return;
       isFetchingRef.current = true;
       if (!silent) setIsSyncing(true);
 
       try {
-        const data = await window.electronAPI.udhaar.getBalances();
-        const list = (Array.isArray(data) ? data : []).map((c, idx) => ({
-          ...c,
-          Id: getCustomerId(c) ?? `cust-${idx}`,
-        }));
+        const list = await fetchBalancesList();
         setBalances(list);
 
         const activeId = selectedIdRef.current;
         if (activeId != null) {
-          const updatedCustomer = list.find((c) => getCustomerId(c) === activeId);
+          const updatedCustomer = list.find(
+            (c) => getCustomerId(c) === activeId
+          );
           if (updatedCustomer) {
             setSelected(updatedCustomer);
             await loadLedger(activeId);
@@ -76,7 +143,7 @@ export default function Udhaar() {
         if (!silent) setIsSyncing(false);
       }
     },
-    [loadLedger]
+    [fetchBalancesList, loadLedger, token]
   );
 
   useEffect(() => {
@@ -108,35 +175,46 @@ export default function Udhaar() {
   };
 
   const handleSave = async () => {
+    if (isSaving) return;
     const custId = getCustomerId(selected);
     if (custId == null) return;
     const value = Number(amount);
     if (!(value > 0)) return alert("Sahi amount enter karo!");
 
     if (type === "Payment" && value > Number(selected.Balance || 0)) {
-      if (!confirm("Payment baqaya se zyada hai. Phir bhi save karna chahte hain?"))
+      if (
+        !confirm(
+          "Payment baqaya se zyada hai. Phir bhi save karna chahte hain?"
+        )
+      ) {
         return;
+      }
     }
 
+    const payload = {
+      customerId: custId,
+      type,
+      amount: value,
+      note: note.trim(),
+    };
+
+    setIsSaving(true);
     try {
-      await window.electronAPI.udhaar.add({
-        customerId: custId,
-        type,
-        amount: value,
-        note: note.trim(),
+      await apiFetch("/api/udhaar/add", {
+        method: "POST",
+        body: JSON.stringify(payload),
       });
+
       setAmount("");
       setNote("");
       await loadLedger(custId);
-      const updated = await window.electronAPI.udhaar.getBalances();
-      const list = (Array.isArray(updated) ? updated : []).map((c, idx) => ({
-        ...c,
-        Id: getCustomerId(c) ?? `cust-${idx}`,
-      }));
+      const list = await fetchBalancesList();
       setBalances(list);
       setSelected(list.find((c) => getCustomerId(c) === custId) || null);
     } catch (err) {
-      alert("Save nahi hua: " + err.message);
+      alert("Save nahi hua: " + (err?.message || err));
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -146,10 +224,11 @@ export default function Udhaar() {
   );
 
   const filteredBalances = balances.filter((c) => {
-    const q = search.toLowerCase();
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
     return (
-      (c.Name && c.Name.toLowerCase().includes(q)) ||
-      (c.Phone && c.Phone.toLowerCase().includes(q))
+      (c.Name && String(c.Name).toLowerCase().includes(q)) ||
+      (c.Phone && String(c.Phone).toLowerCase().includes(q))
     );
   });
 
@@ -173,7 +252,8 @@ export default function Udhaar() {
           <button
             type="button"
             onClick={() => loadBalances({ silent: false })}
-            className="inline-flex items-center gap-1.5 text-xs font-bold bg-white hover:bg-neutral-50 text-neutral-700 px-3.5 py-2.5 rounded-2xl border border-neutral-200 shadow-2xs transition-colors cursor-pointer"
+            disabled={isSyncing}
+            className="inline-flex items-center gap-1.5 text-xs font-bold bg-white hover:bg-neutral-50 text-neutral-700 px-3.5 py-2.5 rounded-2xl border border-neutral-200 shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
             title="Refresh Udhaar Balances & Ledger"
           >
             <RefreshCw size={13} className={isSyncing ? "animate-spin" : ""} />
@@ -351,9 +431,11 @@ export default function Udhaar() {
                 <button
                   type="button"
                   onClick={handleSave}
-                  className="w-full flex items-center justify-center gap-2 bg-white hover:bg-neutral-200 text-neutral-900 font-black py-2.5 px-4 rounded-xl text-xs uppercase tracking-wide transition-all shadow-sm cursor-pointer"
+                  disabled={isSaving}
+                  className="w-full flex items-center justify-center gap-2 bg-white hover:bg-neutral-200 text-neutral-900 font-black py-2.5 px-4 rounded-xl text-xs uppercase tracking-wide transition-all shadow-sm cursor-pointer disabled:opacity-50"
                 >
-                  <Check size={15} /> Save Transaction Entry
+                  <Check size={15} />{" "}
+                  {isSaving ? "Saving..." : "Save Transaction Entry"}
                 </button>
               </div>
 
@@ -381,7 +463,9 @@ export default function Udhaar() {
                             className="hover:bg-neutral-50/60 transition-colors"
                           >
                             <td className="py-3 px-3 text-neutral-500 font-medium">
-                              {new Date(l.CreatedAt).toLocaleString()}
+                              {l.CreatedAt
+                                ? new Date(l.CreatedAt).toLocaleString("en-PK")
+                                : "-"}
                             </td>
                             <td className="py-3 px-3">
                               <span

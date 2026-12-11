@@ -1,8 +1,8 @@
-
 const sql = require("mssql");
 require("dotenv").config();
 
-const config = {
+function buildConfig() {
+  return {
     user: process.env.DB_USER,
     password: process.env.DB_PASSWORD,
     server: process.env.DB_SERVER,
@@ -10,53 +10,61 @@ const config = {
     database: process.env.DB_NAME,
 
     options: {
-        encrypt: false,
-        trustServerCertificate: true,
+      encrypt: false,
+      trustServerCertificate: true,
     },
 
     pool: {
-        max: 10,
-        min: 0,
-        idleTimeoutMillis: 30000,
+      max: 10,
+      min: 0,
+      idleTimeoutMillis: 30000,
     },
 
     connectionTimeout: 15000,
     requestTimeout: 30000,
-};
+  };
+}
 
-let poolPromise;
+let poolPromise = null;
 
 async function getPool() {
-    if (!poolPromise) {
-        const pool = new sql.ConnectionPool(config);
+  if (!poolPromise) {
+    const config = buildConfig();
+    const pool = new sql.ConnectionPool(config);
 
-        pool.on("error", (error) => {
-            console.error("SQL Pool Error:", error);
-            poolPromise = null;
-        });
+    pool.on("error", (error) => {
+      console.error("SQL Pool Error:", error);
+      poolPromise = null;
+    });
 
-        poolPromise = pool.connect().catch((error) => {
-            poolPromise = null;
-            throw error;
-        });
-    }
+    poolPromise = pool.connect().catch((error) => {
+      poolPromise = null;
+      throw error;
+    });
+  }
 
-    return poolPromise;
+  return poolPromise;
 }
 
 async function closePool() {
-    if (poolPromise) {
-        const pool = await poolPromise.catch(() => null);
-        poolPromise = null;
+  if (poolPromise) {
+    const pool = await poolPromise.catch(() => null);
+    poolPromise = null;
 
-        if (pool) {
-            await pool.close();
-        }
+    if (pool && typeof pool.close === "function") {
+      await pool.close().catch(() => {});
     }
+  }
+}
+
+async function resetPool() {
+  await closePool();
+  return getPool();
 }
 
 module.exports = {
-    sql,
-    getPool,
-    closePool,
+  sql,
+  getPool,
+  closePool,
+  resetPool,
 };

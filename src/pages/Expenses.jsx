@@ -10,6 +10,7 @@ import {
   Tag,
   FileText,
 } from "lucide-react";
+import { useAuth, getStoredApiBaseUrl } from "../context/AuthContext.jsx";
 
 const POLL_INTERVAL_MS = 4000;
 
@@ -31,31 +32,81 @@ const empty = {
 };
 
 export default function Expenses() {
+  const { token, logout, serverUrl } = useAuth();
   const [expenses, setExpenses] = useState([]);
   const [form, setForm] = useState(empty);
   const [search, setSearch] = useState("");
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
 
   const isFetchingRef = useRef(false);
 
-  const load = useCallback(async ({ silent = false } = {}) => {
-    if (isFetchingRef.current) return;
-    isFetchingRef.current = true;
-    if (!silent) setIsSyncing(true);
+  const activeBaseUrl = String(serverUrl || getStoredApiBaseUrl()).replace(
+    /\/+$/,
+    ""
+  );
 
-    try {
-      const data = await window.electronAPI.expenses.getAll();
-      setExpenses(Array.isArray(data) ? data : []);
-    } catch (err) {
-      console.error("Failed to load expenses:", err);
-      if (!silent) {
-        alert("Expenses load nahi huay: " + err.message);
+  const apiFetch = useCallback(
+    async (path, options = {}) => {
+      if (!token) {
+        throw new Error("Pehle login karein.");
       }
-    } finally {
-      isFetchingRef.current = false;
-      if (!silent) setIsSyncing(false);
-    }
-  }, []);
+      if (!activeBaseUrl) {
+        throw new Error("Server URL set nahi hai.");
+      }
+
+      const res = await fetch(`${activeBaseUrl}${path}`, {
+        ...options,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+          ...(options.headers || {}),
+        },
+      });
+
+      if (res.status === 401) {
+        logout();
+        throw new Error("Session expire ho gaya, dobara login karein.");
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.message || "API request fail ho gayi");
+      }
+
+      return data;
+    },
+    [token, activeBaseUrl, logout]
+  );
+
+  const load = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!token || isFetchingRef.current) return;
+      isFetchingRef.current = true;
+      if (!silent) setIsSyncing(true);
+
+      try {
+        const apiData = await apiFetch("/api/expenses");
+        const list = Array.isArray(apiData?.expenses)
+          ? apiData.expenses
+          : Array.isArray(apiData?.data)
+          ? apiData.data
+          : Array.isArray(apiData)
+          ? apiData
+          : [];
+        setExpenses(list);
+      } catch (err) {
+        console.error("Failed to load expenses:", err);
+        if (!silent) {
+          alert("Expenses load nahi huay: " + (err?.message || err));
+        }
+      } finally {
+        isFetchingRef.current = false;
+        if (!silent) setIsSyncing(false);
+      }
+    },
+    [apiFetch, token]
+  );
 
   useEffect(() => {
     load({ silent: false });
@@ -84,11 +135,17 @@ export default function Expenses() {
   };
 
   const handleSave = async () => {
-    if (!form.title.trim()) {
+    if (isSaving) return;
+
+    const cleanTitle = form.title.trim();
+    const cleanCategory = form.category.trim();
+    const cleanNote = form.note.trim();
+
+    if (!cleanTitle) {
       return alert("Expense ka title likho");
     }
 
-    if (!form.category.trim()) {
+    if (!cleanCategory) {
       return alert("Expense category likho");
     }
 
@@ -96,10 +153,19 @@ export default function Expenses() {
       return alert("Valid amount enter karo");
     }
 
+    const payload = {
+      title: cleanTitle,
+      category: cleanCategory,
+      amount: Number(form.amount),
+      note: cleanNote,
+      expenseDate: form.expenseDate || getToday(),
+    };
+
+    setIsSaving(true);
     try {
-      await window.electronAPI.expenses.add({
-        ...form,
-        amount: Number(form.amount),
+      await apiFetch("/api/expenses", {
+        method: "POST",
+        body: JSON.stringify(payload),
       });
 
       setForm({ ...empty, expenseDate: getToday() });
@@ -107,28 +173,31 @@ export default function Expenses() {
 
       alert("Expense successfully add ho gaya");
     } catch (err) {
-      alert("Expense save nahi hua: " + err.message);
+      alert("Expense save nahi hua: " + (err?.message || err));
+    } finally {
+      setIsSaving(false);
     }
   };
 
   const handleDelete = async (id) => {
     if (confirm("Kya tum ye expense delete karna chahte ho?")) {
       try {
-        await window.electronAPI.expenses.delete(id);
+        await apiFetch(`/api/expenses/${id}`, { method: "DELETE" });
         await load({ silent: true });
       } catch (err) {
-        alert("Delete nahi hua: " + err.message);
+        alert("Delete nahi hua: " + (err?.message || err));
       }
     }
   };
 
   const filtered = expenses.filter((e) => {
-    const q = search.toLowerCase();
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
 
     return (
-      (e.Title && e.Title.toLowerCase().includes(q)) ||
-      (e.Category && e.Category.toLowerCase().includes(q)) ||
-      (e.Note && e.Note.toLowerCase().includes(q))
+      (e.Title && String(e.Title).toLowerCase().includes(q)) ||
+      (e.Category && String(e.Category).toLowerCase().includes(q)) ||
+      (e.Note && String(e.Note).toLowerCase().includes(q))
     );
   });
 
@@ -283,10 +352,11 @@ export default function Expenses() {
           <button
             type="button"
             onClick={handleSave}
-            className="inline-flex items-center justify-center gap-2 bg-black hover:bg-neutral-800 text-white font-bold px-5 py-2.5 rounded-xl text-xs tracking-wide transition-all shadow-sm cursor-pointer"
+            disabled={isSaving}
+            className="inline-flex items-center justify-center gap-2 bg-black hover:bg-neutral-800 text-white font-bold px-5 py-2.5 rounded-xl text-xs tracking-wide transition-all shadow-sm cursor-pointer disabled:opacity-50"
           >
             <Plus size={15} />
-            Add Expense
+            {isSaving ? "Saving..." : "Add Expense"}
           </button>
         </div>
       </div>

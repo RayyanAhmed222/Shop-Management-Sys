@@ -8,7 +8,13 @@ import {
   PieChart as PieChartIcon,
   BarChart3,
   AlertTriangle,
+  Calendar,
+  DollarSign,
+  TrendingUp,
+  BookOpen,
+  Boxes,
 } from "lucide-react";
+import { useAuth, getStoredApiBaseUrl } from "../context/AuthContext.jsx";
 
 const POLL_INTERVAL_MS = 4000;
 
@@ -38,6 +44,8 @@ const PIE_COLORS = [
 ];
 
 export default function Dashboard() {
+  const { token, user, logout, serverUrl } = useAuth();
+
   const [stats, setStats] = useState(null);
   const [products, setProducts] = useState([]);
   const [udhaarCustomers, setUdhaarCustomers] = useState([]);
@@ -47,47 +55,104 @@ export default function Dashboard() {
   const [onlyPendingUdhaar, setOnlyPendingUdhaar] = useState(true);
   const [productSearch, setProductSearch] = useState("");
   const [isSyncing, setIsSyncing] = useState(false);
+  const [hasLoadedInitial, setHasLoadedInitial] = useState(false);
 
   const isFetchingRef = useRef(false);
 
-  const loadDashboardData = useCallback(async ({ silent = false } = {}) => {
-    if (isFetchingRef.current) return;
-    isFetchingRef.current = true;
-    if (!silent) setIsSyncing(true);
+  const activeBaseUrl = String(serverUrl || getStoredApiBaseUrl()).replace(
+    /\/+$/,
+    ""
+  );
 
-    try {
-      const api = window.electronAPI || {};
-      const [statsRes, prodRes, udhaarRes, expRes, invRes] =
-        await Promise.allSettled([
-          api.dashboard?.getStats?.(),
-          api.products?.getAll?.(),
-          api.udhaar?.getBalances?.() ?? api.customers?.getAll?.(),
-          api.expenses?.getAll?.(),
-          api.invoices?.getAll?.(),
-        ]);
-
-      if (statsRes.status === "fulfilled" && statsRes.value) {
-        setStats(statsRes.value);
-      }
-      if (prodRes.status === "fulfilled" && Array.isArray(prodRes.value)) {
-        setProducts(prodRes.value);
-      }
-      if (udhaarRes.status === "fulfilled" && Array.isArray(udhaarRes.value)) {
-        setUdhaarCustomers(udhaarRes.value);
-      }
-      if (expRes.status === "fulfilled" && Array.isArray(expRes.value)) {
-        setExpenses(expRes.value);
-      }
-      if (invRes.status === "fulfilled" && Array.isArray(invRes.value)) {
-        setInvoices(invRes.value);
-      }
-    } catch (err) {
-      console.error("Failed to load full dashboard:", err);
-    } finally {
-      isFetchingRef.current = false;
-      if (!silent) setIsSyncing(false);
+  const fetchFromApi = useCallback(async () => {
+    if (!token || !activeBaseUrl) {
+      return { ok: false };
     }
-  }, []);
+
+    const headers = {
+      Authorization: `Bearer ${token}`,
+    };
+
+    const [statsResponse, overviewResponse] = await Promise.all([
+      fetch(`${activeBaseUrl}/api/dashboard/stats`, { headers }),
+      fetch(`${activeBaseUrl}/api/dashboard/overview`, { headers }),
+    ]);
+
+    if (statsResponse.status === 401 || overviewResponse.status === 401) {
+      return { ok: false, unauthorized: true };
+    }
+
+    const [statsData, overviewData] = await Promise.all([
+      statsResponse.ok
+        ? statsResponse.json().catch(() => null)
+        : Promise.resolve(null),
+      overviewResponse.ok
+        ? overviewResponse.json().catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    const statsOk = Boolean(statsResponse.ok && statsData?.success);
+    const overviewOk = Boolean(overviewResponse.ok && overviewData?.success);
+
+    if (!statsOk && !overviewOk) {
+      return { ok: false };
+    }
+
+    return {
+      ok: true,
+      stats: statsOk ? statsData : null,
+      products:
+        overviewOk && Array.isArray(overviewData.products)
+          ? overviewData.products
+          : null,
+      customers:
+        overviewOk && Array.isArray(overviewData.customers)
+          ? overviewData.customers
+          : null,
+      expenses:
+        overviewOk && Array.isArray(overviewData.expenses)
+          ? overviewData.expenses
+          : null,
+      invoices:
+        overviewOk && Array.isArray(overviewData.invoices)
+          ? overviewData.invoices
+          : null,
+    };
+  }, [token, activeBaseUrl]);
+
+  const loadDashboardData = useCallback(
+    async ({ silent = false } = {}) => {
+      if (isFetchingRef.current) return;
+      isFetchingRef.current = true;
+      if (!silent) setIsSyncing(true);
+
+      try {
+        if (!token) return;
+
+        const apiResult = await fetchFromApi();
+        if (apiResult.unauthorized) {
+          logout();
+          return;
+        }
+
+        if (apiResult.ok) {
+          if (apiResult.stats) setStats(apiResult.stats);
+          if (Array.isArray(apiResult.products)) setProducts(apiResult.products);
+          if (Array.isArray(apiResult.customers))
+            setUdhaarCustomers(apiResult.customers);
+          if (Array.isArray(apiResult.expenses)) setExpenses(apiResult.expenses);
+          if (Array.isArray(apiResult.invoices)) setInvoices(apiResult.invoices);
+        }
+      } catch (err) {
+        console.error("Failed to load full dashboard:", err);
+      } finally {
+        isFetchingRef.current = false;
+        setHasLoadedInitial(true);
+        if (!silent) setIsSyncing(false);
+      }
+    },
+    [token, logout, fetchFromApi]
+  );
 
   useEffect(() => {
     loadDashboardData({ silent: false });
@@ -224,7 +289,12 @@ export default function Dashboard() {
     }));
   }, [stats, totalUdhaarDue]);
 
-  if (!stats && products.length === 0 && invoices.length === 0) {
+  if (
+    !hasLoadedInitial &&
+    !stats &&
+    products.length === 0 &&
+    invoices.length === 0
+  ) {
     return (
       <div className="p-12 text-slate-400 font-semibold text-center">
         Loading full store dashboard...
@@ -232,6 +302,7 @@ export default function Dashboard() {
     );
   }
 
+  const displayName = user?.name || user?.fullName || "Rayyan";
   const todaySalesValue = toSafeNumber(stats?.todaySales, 0);
   const todayProfitValue = toSafeNumber(stats?.todayProfit, 0);
   const todayExpensesValue = toSafeNumber(stats?.todayExpenses, 0);
@@ -246,7 +317,7 @@ export default function Dashboard() {
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div>
           <h2 className="text-2xl font-black text-slate-900 tracking-tight">
-            Hi, Rayyan! Store Command Center
+            Hi, {displayName}! Store Command Center
           </h2>
           <p className="text-xs font-medium text-slate-400 mt-0.5">
             Customer udhaar, product quantities, expenses, invoices aur live charts ek hi jagah.
@@ -257,15 +328,17 @@ export default function Dashboard() {
           <button
             type="button"
             onClick={() => loadDashboardData({ silent: false })}
-            className="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 px-3.5 py-2 rounded-2xl border border-slate-200/80 shadow-2xs text-xs font-bold text-slate-700 transition-colors cursor-pointer"
+            disabled={isSyncing}
+            className="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 px-3.5 py-2 rounded-2xl border border-slate-200/80 shadow-2xs text-xs font-bold text-slate-700 transition-colors cursor-pointer disabled:opacity-50"
             title="Refresh All Dashboard Data"
           >
             <RefreshCw size={13} className={isSyncing ? "animate-spin" : ""} />
             Sync Now
           </button>
 
-          <div className="bg-white px-4 py-2 rounded-2xl border border-slate-200/80 shadow-2xs text-xs font-bold text-slate-600">
-            📅 Live Overview
+          <div className="inline-flex items-center gap-1.5 bg-white px-4 py-2 rounded-2xl border border-slate-200/80 shadow-2xs text-xs font-bold text-slate-600">
+            <Calendar size={13} className="text-slate-500" />
+            Live Overview
           </div>
         </div>
       </div>
@@ -278,7 +351,7 @@ export default function Dashboard() {
               Today's Revenue
             </span>
             <span className="w-9 h-9 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center font-bold">
-              💰
+              <DollarSign size={17} />
             </span>
           </div>
           <h3 className="text-2xl font-black text-slate-900">
@@ -295,7 +368,7 @@ export default function Dashboard() {
               Today's Gross Profit
             </span>
             <span className="w-9 h-9 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold">
-              📈
+              <TrendingUp size={17} />
             </span>
           </div>
           <h3
@@ -316,7 +389,7 @@ export default function Dashboard() {
               Total Udhaar Due
             </span>
             <span className="w-9 h-9 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center font-bold">
-              📒
+              <BookOpen size={17} />
             </span>
           </div>
           <h3 className="text-2xl font-black text-rose-600">
@@ -333,15 +406,14 @@ export default function Dashboard() {
               Inventory Stock
             </span>
             <span className="w-9 h-9 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold">
-              📦
+              <Boxes size={17} />
             </span>
           </div>
           <h3 className="text-2xl font-black text-slate-900">
             {totalStockUnits.toLocaleString("en-PK")} units
           </h3>
           <p className="mt-2 text-xs font-bold text-slate-500">
-            Products: {products.length} • Suppliers:{" "}
-            {stats?.totalSuppliers ?? 0}
+            Products: {products.length} · Suppliers: {stats?.totalSuppliers ?? 0}
           </p>
         </div>
       </div>
@@ -397,7 +469,10 @@ export default function Dashboard() {
 
           {expenseCategoryBreakdown.items.length > 0 ? (
             <div className="flex flex-col sm:flex-row items-center gap-6">
-              <div className="relative w-36 h-36 shrink-0 rounded-full shadow-inner flex items-center justify-center" style={pieGradientStyle}>
+              <div
+                className="relative w-36 h-36 shrink-0 rounded-full shadow-inner flex items-center justify-center"
+                style={pieGradientStyle}
+              >
                 <div className="w-20 h-20 rounded-full bg-white flex flex-col items-center justify-center shadow-2xs">
                   <span className="text-[10px] font-bold uppercase text-slate-400">
                     Total
@@ -560,7 +635,10 @@ export default function Dashboard() {
                           </span>
                         </td>
                         <td className="py-3 px-3 text-right font-extrabold text-slate-800">
-                          Rs. {toSafeNumber(prod.SalePrice, 0).toLocaleString("en-PK")}
+                          Rs.{" "}
+                          {toSafeNumber(prod.SalePrice, 0).toLocaleString(
+                            "en-PK"
+                          )}
                         </td>
                       </tr>
                     );
@@ -666,6 +744,12 @@ export default function Dashboard() {
               </thead>
               <tbody className="divide-y divide-slate-50 text-xs">
                 {invoices.slice(0, 25).map((inv, idx) => {
+                  const customerLabel =
+                    inv.CustomerName ||
+                    inv.customerName ||
+                    inv.Customer?.Name ||
+                    "Walk-in";
+
                   const summary =
                     inv.itemsSummary ||
                     inv.ItemsSummary ||
@@ -673,7 +757,12 @@ export default function Dashboard() {
                       ? inv.items
                           .map(
                             (it) =>
-                              `${it.ProductName || it.name || "Item"} ×${
+                              `${
+                                it.ProductName ||
+                                it.Product?.Name ||
+                                it.name ||
+                                "Item"
+                              } ×${
                                 it.Quantity || it.quantity || it.qty || 1
                               }`
                           )
@@ -689,19 +778,25 @@ export default function Dashboard() {
                         #{inv.Id}
                       </td>
                       <td className="py-3 px-3 font-bold text-slate-700">
-                        {inv.CustomerName || "Walk-in"}
+                        {customerLabel}
                       </td>
                       <td className="py-3 px-3 text-slate-500 max-w-xs truncate">
                         {summary || "-"}
                       </td>
                       <td className="py-3 px-3 font-black text-slate-900">
-                        Rs. {toSafeNumber(inv.Total, 0).toLocaleString("en-PK")}
+                        Rs.{" "}
+                        {toSafeNumber(inv.Total ?? inv.total, 0).toLocaleString(
+                          "en-PK"
+                        )}
                       </td>
                       <td className="py-3 px-3 font-bold text-emerald-600">
-                        Rs. {toSafeNumber(inv.Paid, 0).toLocaleString("en-PK")}
+                        Rs.{" "}
+                        {toSafeNumber(inv.Paid ?? inv.paid, 0).toLocaleString(
+                          "en-PK"
+                        )}
                       </td>
                       <td className="py-3 px-3 text-right text-slate-500">
-                        {formatDate(inv.CreatedAt)}
+                        {formatDate(inv.CreatedAt ?? inv.createdAt)}
                       </td>
                     </tr>
                   );

@@ -10,6 +10,7 @@ import {
   FileText,
   RefreshCw,
 } from "lucide-react";
+import { useAuth, getStoredApiBaseUrl } from "../context/AuthContext.jsx";
 
 const POLL_INTERVAL_MS = 4000;
 
@@ -21,6 +22,8 @@ const formatDateLocal = (date) => {
 };
 
 export default function Reports() {
+  const { token, logout, serverUrl } = useAuth();
+
   const today = new Date();
   const todayStr = formatDateLocal(today);
   const thirtyDaysAgo = formatDateLocal(
@@ -37,39 +40,96 @@ export default function Reports() {
   const isFetchingRef = useRef(false);
   const datesRef = useRef({ startDate: thirtyDaysAgo, endDate: todayStr });
 
+  const activeBaseUrl = String(serverUrl || getStoredApiBaseUrl()).replace(
+    /\/+$/,
+    ""
+  );
+
   useEffect(() => {
     datesRef.current = { startDate, endDate };
   }, [startDate, endDate]);
 
-  const fetchReports = useCallback(async ({ silent = false, range } = {}) => {
-    if (isFetchingRef.current) return;
-    isFetchingRef.current = true;
-    if (!silent) setLoading(true);
-
-    const activeRange = range || datesRef.current;
-
-    try {
-      if (!window.electronAPI || !window.electronAPI.reports) {
-        throw new Error("Electron API reports bridge defined nahi hai preload.cjs mein!");
+  const apiFetch = useCallback(
+    async (path) => {
+      if (!token) {
+        throw new Error("Pehle login karein.");
+      }
+      if (!activeBaseUrl) {
+        throw new Error("Server URL set nahi hai.");
       }
 
-      const [sales, expenses] = await Promise.all([
-        window.electronAPI.reports.getSalesSummary(activeRange),
-        window.electronAPI.reports.getExpensesSummary(activeRange),
-      ]);
+      const res = await fetch(`${activeBaseUrl}${path}`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
 
-      setSalesReport(Array.isArray(sales) ? sales : []);
-      setExpensesReport(Array.isArray(expenses) ? expenses : []);
-    } catch (err) {
-      console.error("Failed to load reports:", err);
-      if (!silent) {
-        alert("Reports load nahi huin: " + err.message);
+      if (res.status === 401) {
+        logout();
+        throw new Error("Session expire ho gaya, dobara login karein.");
       }
-    } finally {
-      isFetchingRef.current = false;
-      if (!silent) setLoading(false);
-    }
-  }, []);
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          data?.message || `Report API request fail ho gayi (${res.status})`
+        );
+      }
+
+      return data;
+    },
+    [token, activeBaseUrl, logout]
+  );
+
+  const fetchReports = useCallback(
+    async ({ silent = false, range } = {}) => {
+      if (!token || isFetchingRef.current) return;
+      isFetchingRef.current = true;
+      if (!silent) setLoading(true);
+
+      const activeRange = range || datesRef.current;
+
+      try {
+        const params = new URLSearchParams({
+          startDate: activeRange.startDate,
+          endDate: activeRange.endDate,
+        }).toString();
+
+        const [salesRes, expensesRes] = await Promise.all([
+          apiFetch(`/api/reports/sales?${params}`),
+          apiFetch(`/api/reports/expenses?${params}`),
+        ]);
+
+        const nextSales = Array.isArray(salesRes?.report)
+          ? salesRes.report
+          : Array.isArray(salesRes?.sales)
+          ? salesRes.sales
+          : Array.isArray(salesRes?.data)
+          ? salesRes.data
+          : [];
+
+        const nextExpenses = Array.isArray(expensesRes?.report)
+          ? expensesRes.report
+          : Array.isArray(expensesRes?.expenses)
+          ? expensesRes.expenses
+          : Array.isArray(expensesRes?.data)
+          ? expensesRes.data
+          : [];
+
+        setSalesReport(nextSales);
+        setExpensesReport(nextExpenses);
+      } catch (err) {
+        console.error("Failed to load reports:", err);
+        if (!silent) {
+          alert("Reports load nahi huin: " + (err?.message || err));
+        }
+      } finally {
+        isFetchingRef.current = false;
+        if (!silent) setLoading(false);
+      }
+    },
+    [apiFetch, token]
+  );
 
   useEffect(() => {
     fetchReports({ silent: false, range: datesRef.current });
@@ -96,7 +156,10 @@ export default function Reports() {
     setStartDate(nextStart);
     setEndDate(nextEnd);
     datesRef.current = { startDate: nextStart, endDate: nextEnd };
-    fetchReports({ silent: false, range: { startDate: nextStart, endDate: nextEnd } });
+    fetchReports({
+      silent: false,
+      range: { startDate: nextStart, endDate: nextEnd },
+    });
   };
 
   const handleMonthDaysPreset = (maxDay) => {
@@ -141,7 +204,9 @@ export default function Reports() {
 
         <button
           type="button"
-          onClick={() => fetchReports({ silent: false, range: { startDate, endDate } })}
+          onClick={() =>
+            fetchReports({ silent: false, range: { startDate, endDate } })
+          }
           disabled={loading}
           className="inline-flex items-center gap-1.5 text-xs font-bold bg-white hover:bg-neutral-50 text-neutral-700 px-3.5 py-2 rounded-xl border border-neutral-200 shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
           title="Refresh Reports Now"
@@ -180,7 +245,9 @@ export default function Reports() {
 
           <button
             type="button"
-            onClick={() => fetchReports({ silent: false, range: { startDate, endDate } })}
+            onClick={() =>
+              fetchReports({ silent: false, range: { startDate, endDate } })
+            }
             disabled={loading}
             className="w-full sm:w-auto flex items-center justify-center gap-2 bg-black hover:bg-neutral-800 text-white font-bold px-6 py-2.5 rounded-xl text-xs tracking-wide transition-all shadow-sm cursor-pointer disabled:opacity-50"
           >
@@ -219,7 +286,6 @@ export default function Reports() {
 
       {/* Executive Summary Cards Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-        {/* Total Sales Card */}
         <div className="bg-white p-5 rounded-2xl border border-neutral-200 shadow-2xs border-t-4 border-t-blue-600 flex flex-col justify-between">
           <div className="flex justify-between items-center mb-2">
             <span className="text-[11px] font-black text-neutral-400 uppercase tracking-wider">
@@ -237,7 +303,6 @@ export default function Reports() {
           </p>
         </div>
 
-        {/* Gross Profit Card */}
         <div className="bg-white p-5 rounded-2xl border border-neutral-200 shadow-2xs border-t-4 border-t-emerald-500 flex flex-col justify-between">
           <div className="flex justify-between items-center mb-2">
             <span className="text-[11px] font-black text-neutral-400 uppercase tracking-wider">
@@ -255,7 +320,6 @@ export default function Reports() {
           </p>
         </div>
 
-        {/* Total Expenses Card */}
         <div className="bg-white p-5 rounded-2xl border border-neutral-200 shadow-2xs border-t-4 border-t-rose-500 flex flex-col justify-between">
           <div className="flex justify-between items-center mb-2">
             <span className="text-[11px] font-black text-neutral-400 uppercase tracking-wider">
@@ -273,7 +337,6 @@ export default function Reports() {
           </p>
         </div>
 
-        {/* Net Income Card */}
         <div className="bg-white p-5 rounded-2xl border border-neutral-200 shadow-2xs border-t-4 border-t-amber-500 flex flex-col justify-between">
           <div className="flex justify-between items-center mb-2">
             <span className="text-[11px] font-black text-neutral-400 uppercase tracking-wider">
@@ -350,7 +413,9 @@ export default function Reports() {
                       className="hover:bg-neutral-50/60 transition-colors"
                     >
                       <td className="py-3.5 px-4 font-bold text-neutral-800">
-                        {row.SaleDate ? row.SaleDate.toString().split("T")[0] : "-"}
+                        {row.SaleDate
+                          ? row.SaleDate.toString().split("T")[0]
+                          : "-"}
                       </td>
                       <td className="py-3.5 px-4 font-semibold text-neutral-600">
                         {row.TotalInvoices} bills
@@ -362,7 +427,8 @@ export default function Reports() {
                         Rs. {Number(row.TotalPaid || 0).toLocaleString("en-PK")}
                       </td>
                       <td className="py-3.5 px-4 font-black text-emerald-600 text-right">
-                        Rs. {Number(row.TotalProfit || 0).toLocaleString("en-PK")}
+                        Rs.{" "}
+                        {Number(row.TotalProfit || 0).toLocaleString("en-PK")}
                       </td>
                     </tr>
                   ))}
@@ -404,7 +470,7 @@ export default function Reports() {
                     >
                       <td className="py-3.5 px-4 font-bold text-neutral-800">
                         {row.ExpenseDate
-                          ? new Date(row.ExpenseDate).toLocaleDateString()
+                          ? new Date(row.ExpenseDate).toLocaleDateString("en-PK")
                           : "-"}
                       </td>
                       <td className="py-3.5 px-4 font-bold text-neutral-900">

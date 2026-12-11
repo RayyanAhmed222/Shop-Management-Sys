@@ -1,8 +1,12 @@
-import { useState, useEffect, useCallback } from "react";
+import { useEffect } from "react";
+import { Routes, Route, Navigate } from "react-router-dom";
+import { ToastContainer } from "react-toastify";
+import "react-toastify/dist/ReactToastify.css";
+
+import { AuthProvider, useAuth } from "./context/AuthContext.jsx";
 import Sidebar from "./components/Sidebar.jsx";
 import Navbar from "./components/Navbar.jsx";
-import DbSetup from "./pages/DbSetup.jsx";
-import { Routes, Route, Navigate } from "react-router-dom";
+import Login from "./pages/Login.jsx";
 
 import Dashboard from "./pages/Dashboard.jsx";
 import POS from "./pages/POS.jsx";
@@ -14,66 +18,40 @@ import Expenses from "./pages/Expenses.jsx";
 import Reports from "./pages/Reports.jsx";
 import InvoiceHistory from "./pages/InvoiceHistory.jsx";
 import Backup from "./pages/Backup.jsx";
+import Users from "./pages/Users.jsx";
 
 export const currency = "Rs. ";
 
-export default function App() {
-  const [checkingConfig, setCheckingConfig] = useState(true);
-  const [needsSetup, setNeedsSetup] = useState(false);
-  const [setupError, setSetupError] = useState("");
+function RoleRoute({ allowedRoles, children }) {
+  const { role } = useAuth();
 
-  const checkDbConfig = useCallback(async () => {
-    setCheckingConfig(true);
-    try {
-      const cfg = await window.electronAPI?.dbConfig?.get?.();
-      if (!cfg || !cfg.server) {
-        setNeedsSetup(true);
-      } else {
-        setNeedsSetup(false);
-        setSetupError("");
-      }
-    } catch {
-      setNeedsSetup(true);
-    } finally {
-      setCheckingConfig(false);
-    }
-  }, []);
+  if (!allowedRoles.includes(role)) {
+    return <Navigate to="/pos" replace />;
+  }
 
-  useEffect(() => {
-    checkDbConfig();
-  }, [checkDbConfig]);
+  return children;
+}
+
+function ShopAppShell() {
+  const { isAuthenticated, isAdmin, logout } = useAuth();
 
   useEffect(() => {
     function onUnhandledRejection(event) {
       const msg = String(event?.reason?.message || event?.reason || "");
-      if (msg.includes("DB_NOT_CONFIGURED")) {
-        setSetupError("Database abhi configure nahi hai. Pehle connection details save karein.");
-        setNeedsSetup(true);
+      if (msg.includes("401") || msg.toLowerCase().includes("unauthorized")) {
+        logout();
       }
     }
     window.addEventListener("unhandledrejection", onUnhandledRejection);
-    return () => window.removeEventListener("unhandledrejection", onUnhandledRejection);
-  }, []);
+    return () =>
+      window.removeEventListener("unhandledrejection", onUnhandledRejection);
+  }, [logout]);
 
-  if (checkingConfig) {
-    return (
-      <div className="h-screen w-screen bg-[#f8fafc] flex items-center justify-center text-sm text-neutral-600">
-        Loading configuration...
-      </div>
-    );
+  if (!isAuthenticated) {
+    return <Login />;
   }
 
-  if (needsSetup) {
-    return (
-      <DbSetup
-        initialError={setupError}
-        onConfigured={() => {
-          setSetupError("");
-          setNeedsSetup(false);
-        }}
-      />
-    );
-  }
+  const defaultRoute = isAdmin ? "/" : "/pos";
 
   return (
     <div className="flex h-screen w-screen bg-[#f8fafc] font-sans text-neutral-800 overflow-hidden select-none">
@@ -89,21 +67,124 @@ export default function App() {
         <main className="flex-1 overflow-y-auto p-6 lg:p-8 bg-neutral-50/50">
           <div className="max-w-7xl mx-auto">
             <Routes>
-              <Route path="/" element={<Dashboard />} />
-              <Route path="/pos" element={<POS />} />
-              <Route path="/products" element={<Navigate to="/purchases" replace />} />
-              <Route path="/customers" element={<Customers />} />
-              <Route path="/udhaar" element={<Udhaar />} />
-              <Route path="/purchases" element={<Purchases />} />
-              <Route path="/suppliers" element={<Suppliers />} />
-              <Route path="/expenses" element={<Expenses />} />
-              <Route path="/reports" element={<Reports />} />
-              <Route path="/history" element={<InvoiceHistory />} />
-              <Route path="/backup" element={<Backup />} />
+              <Route
+                path="/"
+                element={
+                  isAdmin ? (
+                    <Dashboard />
+                  ) : (
+                    <Navigate to="/pos" replace />
+                  )
+                }
+              />
+
+              {/* Billing / Staff Allowed Routes */}
+              <Route
+                path="/pos"
+                element={
+                  <RoleRoute allowedRoles={["admin", "user"]}>
+                    <POS />
+                  </RoleRoute>
+                }
+              />
+              <Route
+                path="/history"
+                element={
+                  <RoleRoute allowedRoles={["admin", "user"]}>
+                    <InvoiceHistory />
+                  </RoleRoute>
+                }
+              />
+
+              {/* Admin-Only Routes */}
+              <Route
+                path="/users"
+                element={
+                  <RoleRoute allowedRoles={["admin"]}>
+                    <Users />
+                  </RoleRoute>
+                }
+              />
+              <Route
+                path="/products"
+                element={
+                  <RoleRoute allowedRoles={["admin"]}>
+                    <Navigate to="/purchases" replace />
+                  </RoleRoute>
+                }
+              />
+              <Route
+                path="/customers"
+                element={
+                  <RoleRoute allowedRoles={["admin"]}>
+                    <Customers />
+                  </RoleRoute>
+                }
+              />
+              <Route
+                path="/udhaar"
+                element={
+                  <RoleRoute allowedRoles={["admin"]}>
+                    <Udhaar />
+                  </RoleRoute>
+                }
+              />
+              <Route
+                path="/purchases"
+                element={
+                  <RoleRoute allowedRoles={["admin"]}>
+                    <Purchases />
+                  </RoleRoute>
+                }
+              />
+              <Route
+                path="/suppliers"
+                element={
+                  <RoleRoute allowedRoles={["admin"]}>
+                    <Suppliers />
+                  </RoleRoute>
+                }
+              />
+              <Route
+                path="/expenses"
+                element={
+                  <RoleRoute allowedRoles={["admin"]}>
+                    <Expenses />
+                  </RoleRoute>
+                }
+              />
+              <Route
+                path="/reports"
+                element={
+                  <RoleRoute allowedRoles={["admin"]}>
+                    <Reports />
+                  </RoleRoute>
+                }
+              />
+              <Route
+                path="/backup"
+                element={
+                  <RoleRoute allowedRoles={["admin"]}>
+                    <Backup />
+                  </RoleRoute>
+                }
+              />
+
+              {/* Fallback */}
+              <Route path="*" element={<Navigate to={defaultRoute} replace />} />
             </Routes>
           </div>
         </main>
       </div>
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <ShopAppShell />
+      <ToastContainer position="top-right" autoClose={3000} />
+    </AuthProvider>
   );
 }

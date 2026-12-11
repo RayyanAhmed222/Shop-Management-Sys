@@ -9,11 +9,14 @@ import {
   AlertCircle,
   RefreshCw,
 } from "lucide-react";
+import { useAuth, getStoredApiBaseUrl } from "../context/AuthContext.jsx";
 
 const SHOP_NAME = "MERI DUKAN POS";
 const POLL_INTERVAL_MS = 4000;
 
 export default function POS() {
+  const { token, logout, serverUrl } = useAuth();
+
   const [products, setProducts] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [cart, setCart] = useState([]);
@@ -30,44 +33,100 @@ export default function POS() {
   const resultItemRefs = useRef([]);
   const isFetchingRef = useRef(false);
 
-  const loadPosData = useCallback(async ({ silent = false } = {}) => {
-    if (isFetchingRef.current) return;
-    isFetchingRef.current = true;
-    if (!silent) setIsSyncing(true);
+  const activeBaseUrl = String(serverUrl || getStoredApiBaseUrl()).replace(
+    /\/+$/,
+    ""
+  );
 
-    try {
-      const [prodData, custData] = await Promise.all([
-        window.electronAPI.products.getAll(),
-        window.electronAPI.customers.getAll(),
-      ]);
+  const apiFetch = useCallback(
+    async (path, options = {}) => {
+      if (!token) {
+        throw new Error("Pehle login karein.");
+      }
+      if (!activeBaseUrl) {
+        throw new Error("Server URL set nahi hai.");
+      }
 
-      const freshProducts = Array.isArray(prodData) ? prodData : [];
-      const freshCustomers = Array.isArray(custData) ? custData : [];
+      const res = await fetch(`${activeBaseUrl}${path}`, {
+        ...options,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+          ...(options.headers || {}),
+        },
+      });
 
-      setProducts(freshProducts);
-      setCustomers(freshCustomers);
+      if (res.status === 401) {
+        logout();
+        throw new Error("Session expire ho gaya, dobara login karein.");
+      }
 
-      setCart((prevCart) =>
-        prevCart.map((item) => {
-          const latestProd = freshProducts.find((p) => p.Id === item.product.Id);
-          if (!latestProd) return item;
-          return {
-            ...item,
-            product: latestProd,
-            quantity:
-              latestProd.Stock > 0
-                ? Math.min(item.quantity, latestProd.Stock)
-                : item.quantity,
-          };
-        })
-      );
-    } catch (err) {
-      console.error("Failed to sync POS data:", err);
-    } finally {
-      isFetchingRef.current = false;
-      if (!silent) setIsSyncing(false);
-    }
-  }, []);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.message || "API request fail ho gayi");
+      }
+
+      return data;
+    },
+    [token, activeBaseUrl, logout]
+  );
+
+  const loadPosData = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!token || isFetchingRef.current) return;
+      isFetchingRef.current = true;
+      if (!silent) setIsSyncing(true);
+
+      try {
+        const [prodRes, custRes] = await Promise.all([
+          apiFetch("/api/products"),
+          apiFetch("/api/customers"),
+        ]);
+
+        const freshProducts = Array.isArray(prodRes?.products)
+          ? prodRes.products
+          : Array.isArray(prodRes?.data)
+          ? prodRes.data
+          : Array.isArray(prodRes)
+          ? prodRes
+          : [];
+
+        const freshCustomers = Array.isArray(custRes?.customers)
+          ? custRes.customers
+          : Array.isArray(custRes?.data)
+          ? custRes.data
+          : Array.isArray(custRes)
+          ? custRes
+          : [];
+
+        setProducts(freshProducts);
+        setCustomers(freshCustomers);
+
+        setCart((prevCart) =>
+          prevCart.map((item) => {
+            const latestProd = freshProducts.find(
+              (p) => p.Id === item.product.Id
+            );
+            if (!latestProd) return item;
+            return {
+              ...item,
+              product: latestProd,
+              quantity:
+                Number(latestProd.Stock) > 0
+                  ? Math.min(item.quantity, Number(latestProd.Stock))
+                  : item.quantity,
+            };
+          })
+        );
+      } catch (err) {
+        console.error("Failed to sync POS data:", err);
+      } finally {
+        isFetchingRef.current = false;
+        if (!silent) setIsSyncing(false);
+      }
+    },
+    [apiFetch, token]
+  );
 
   useEffect(() => {
     loadPosData({ silent: false });
@@ -150,19 +209,24 @@ export default function POS() {
     const finalPaid = paid === "" ? total : Number(paid);
     setIsCheckingOut(true);
 
+    const payload = {
+      customerId: customerId ? Number(customerId) : null,
+      total,
+      paid: finalPaid,
+      items: cart.map((c) => ({
+        productId: c.product.Id,
+        productName: c.product.Name,
+        name: c.product.Name,
+        quantity: c.quantity,
+        costPrice: Number(c.product.CostPrice || 0),
+        salePrice: Number(c.product.SalePrice || 0),
+      })),
+    };
+
     try {
-      const result = await window.electronAPI.invoices.create({
-        customerId: customerId ? Number(customerId) : null,
-        total,
-        paid: finalPaid,
-        items: cart.map((c) => ({
-          productId: c.product.Id,
-          productName: c.product.Name,
-          name: c.product.Name,
-          quantity: c.quantity,
-          costPrice: Number(c.product.CostPrice || 0),
-          salePrice: Number(c.product.SalePrice || 0),
-        })),
+      const result = await apiFetch("/api/invoices", {
+        method: "POST",
+        body: JSON.stringify(payload),
       });
 
       const customer = customers.find((c) => c.Id === Number(customerId));
@@ -181,7 +245,8 @@ export default function POS() {
 
       setLastInvoice({
         invoiceId: result?.invoiceId ?? result?.Id ?? Date.now(),
-        createdAt: result?.createdAt ?? result?.CreatedAt ?? new Date().toISOString(),
+        createdAt:
+          result?.createdAt ?? result?.CreatedAt ?? new Date().toISOString(),
         customerName: customer?.Name || result?.customerName || "",
         total: Number(result?.total ?? result?.Total ?? total),
         paid: Number(result?.paid ?? result?.Paid ?? finalPaid),
@@ -203,14 +268,24 @@ export default function POS() {
     } finally {
       setIsCheckingOut(false);
     }
-  }, [cart, customerId, customers, isCheckingOut, loadPosData, paid, remaining, total]);
+  }, [
+    apiFetch,
+    cart,
+    customerId,
+    customers,
+    isCheckingOut,
+    loadPosData,
+    paid,
+    remaining,
+    total,
+  ]);
 
   const q = search.trim().toLowerCase();
   const searchResults = q
     ? products
         .filter(
           (p) =>
-            (p.Name && p.Name.toLowerCase().includes(q)) ||
+            (p.Name && String(p.Name).toLowerCase().includes(q)) ||
             (p.Barcode && String(p.Barcode).toLowerCase().includes(q))
         )
         .slice(0, 6)
@@ -241,7 +316,9 @@ export default function POS() {
       return;
     }
 
-    const product = products.find((p) => String(p.Barcode || "").trim() === code);
+    const product = products.find(
+      (p) => String(p.Barcode || "").trim() === code
+    );
     if (product) {
       addToCart(product);
     } else {
@@ -280,8 +357,7 @@ export default function POS() {
       e.stopPropagation();
 
       if (searchResults.length > 0) {
-        const chosen =
-          searchResults[activeIndex] || searchResults[0];
+        const chosen = searchResults[activeIndex] || searchResults[0];
         addToCart(chosen);
         setSearch("");
         setActiveIndex(0);
@@ -294,7 +370,13 @@ export default function POS() {
 
   useEffect(() => {
     const onGlobalKeyDown = (e) => {
-      if (e.key !== "Enter" || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) {
+      if (
+        e.key !== "Enter" ||
+        e.shiftKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        e.metaKey
+      ) {
         return;
       }
 
@@ -316,7 +398,9 @@ export default function POS() {
     return () => window.removeEventListener("keydown", onGlobalKeyDown);
   }, [cart.length, handleCheckout]);
 
-  const receiptItems = Array.isArray(lastInvoice?.items) ? lastInvoice.items : [];
+  const receiptItems = Array.isArray(lastInvoice?.items)
+    ? lastInvoice.items
+    : [];
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-10">
@@ -359,7 +443,7 @@ export default function POS() {
           <div className="bg-white p-5 rounded-2xl border border-neutral-200 shadow-2xs space-y-3">
             <label
               htmlFor="pos-barcode-input"
-              className="block text-[11px] font-black text-neutral-500 uppercase tracking-wider flex items-center gap-1.5"
+              className="text-[11px] font-black text-neutral-500 uppercase tracking-wider flex items-center gap-1.5"
             >
               <Barcode size={15} className="text-black" />
               Barcode Scanner
@@ -380,7 +464,7 @@ export default function POS() {
           <div className="bg-white p-5 rounded-2xl border border-neutral-200 shadow-2xs space-y-3 relative">
             <label
               htmlFor="pos-search-input"
-              className="block text-[11px] font-black text-neutral-500 uppercase tracking-wider flex items-center gap-1.5"
+              className="text-[11px] font-black text-neutral-500 uppercase tracking-wider flex items-center gap-1.5"
             >
               <Search size={15} className="text-black" />
               Manual Product Search
@@ -486,13 +570,18 @@ export default function POS() {
                         <input
                           type="number"
                           min="1"
+                          max={c.product.Stock || undefined}
                           value={c.quantity}
-                          onChange={(e) => changeQty(c.product.Id, e.target.value)}
+                          onChange={(e) =>
+                            changeQty(c.product.Id, e.target.value)
+                          }
                           className="w-16 bg-neutral-50 border border-neutral-200 rounded-lg px-2 py-1 text-xs font-bold text-center text-neutral-900 focus:outline-none focus:border-black"
                         />
                       </td>
                       <td className="py-3 px-3 font-extrabold text-neutral-900">
-                        Rs. {Number(c.product.SalePrice || 0) * Number(c.quantity || 0)}
+                        Rs.{" "}
+                        {Number(c.product.SalePrice || 0) *
+                          Number(c.quantity || 0)}
                       </td>
                       <td className="py-3 px-3 text-right">
                         <button
@@ -511,7 +600,9 @@ export default function POS() {
             </div>
           ) : (
             <div className="py-12 text-center bg-neutral-50/60 rounded-xl border border-dashed border-neutral-200">
-              <p className="text-xs font-bold text-neutral-500">Cart khali hai!</p>
+              <p className="text-xs font-bold text-neutral-500">
+                Cart khali hai!
+              </p>
               <p className="text-[11px] text-neutral-400 mt-0.5">
                 Barcode scan karein ya product search karein.
               </p>
@@ -576,7 +667,9 @@ export default function POS() {
               className="w-full flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black py-3 px-4 rounded-xl text-xs uppercase tracking-wider transition-all shadow-sm cursor-pointer disabled:opacity-50"
             >
               <CheckCircle2 size={16} />
-              {isCheckingOut ? "Bill Ban Raha Hai..." : "Bill Banao & Checkout (Enter)"}
+              {isCheckingOut
+                ? "Bill Ban Raha Hai..."
+                : "Bill Banao & Checkout (Enter)"}
             </button>
           </div>
         </div>

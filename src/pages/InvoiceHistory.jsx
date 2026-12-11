@@ -1,9 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { History, Search, Eye, RotateCcw, X, Package, RefreshCw } from "lucide-react";
+import {
+  History,
+  Search,
+  Eye,
+  RotateCcw,
+  X,
+  Package,
+  RefreshCw,
+} from "lucide-react";
+import { useAuth, getStoredApiBaseUrl } from "../context/AuthContext.jsx";
 
 const POLL_INTERVAL_MS = 4000;
 
 export default function InvoiceHistory() {
+  const { token, logout, serverUrl } = useAuth();
+
   const [invoices, setInvoices] = useState([]);
   const [selectedInvoice, setSelectedInvoice] = useState(null);
   const [items, setItems] = useState([]);
@@ -12,6 +23,11 @@ export default function InvoiceHistory() {
 
   const isFetchingRef = useRef(false);
   const selectedInvoiceIdRef = useRef(null);
+
+  const activeBaseUrl = String(serverUrl || getStoredApiBaseUrl()).replace(
+    /\/+$/,
+    ""
+  );
 
   useEffect(() => {
     selectedInvoiceIdRef.current = selectedInvoice?.Id ?? null;
@@ -24,51 +40,97 @@ export default function InvoiceHistory() {
     return [];
   };
 
-  const fetchInvoiceDetails = useCallback(async (invoiceId, { silent = false } = {}) => {
-    try {
-      const details = await window.electronAPI.invoices.getDetails(invoiceId);
-      if (selectedInvoiceIdRef.current === invoiceId) {
-        setItems(extractItemsFromDetails(details));
-      }
-    } catch (err) {
-      console.error("Failed to load invoice details:", err);
-      if (!silent) {
-        alert("Details load nahi huin: " + err.message);
-      }
-    }
-  }, []);
+  const fetchInvoiceDetails = useCallback(
+    async (invoiceId, { silent = false } = {}) => {
+      try {
+        if (!token || !activeBaseUrl) return;
 
-  const loadInvoices = useCallback(async ({ silent = false } = {}) => {
-    if (isFetchingRef.current) return;
-    isFetchingRef.current = true;
-    if (!silent) setIsSyncing(true);
+        const res = await fetch(
+          `${activeBaseUrl}/api/invoices/${invoiceId}/details`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+          }
+        );
 
-    try {
-      const data = await window.electronAPI.invoices.getAll();
-      const list = Array.isArray(data) ? data : [];
-      setInvoices(list);
+        if (res.status === 401) {
+          logout();
+          return;
+        }
 
-      const activeId = selectedInvoiceIdRef.current;
-      if (activeId !== null) {
-        const updatedSelected = list.find((inv) => inv.Id === activeId);
-        if (updatedSelected) {
-          setSelectedInvoice(updatedSelected);
-          await fetchInvoiceDetails(activeId, { silent: true });
-        } else {
-          setSelectedInvoice(null);
-          setItems([]);
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(json?.message || "Details load nahi huin.");
+        }
+
+        const details = json?.items ?? json;
+        if (selectedInvoiceIdRef.current === invoiceId) {
+          setItems(extractItemsFromDetails(details));
+        }
+      } catch (err) {
+        console.error("Failed to load invoice details:", err);
+        if (!silent) {
+          alert("Details load nahi huin: " + (err?.message || err));
         }
       }
-    } catch (err) {
-      console.error("Failed to load invoices:", err);
-      if (!silent) {
-        alert("Invoices load nahi huin: " + err.message);
+    },
+    [token, activeBaseUrl, logout]
+  );
+
+  const loadInvoices = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!token || !activeBaseUrl || isFetchingRef.current) return;
+      isFetchingRef.current = true;
+      if (!silent) setIsSyncing(true);
+
+      try {
+        const res = await fetch(`${activeBaseUrl}/api/invoices`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+
+        if (res.status === 401) {
+          logout();
+          return;
+        }
+
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(json?.message || "Invoices load nahi huin.");
+        }
+
+        let list = [];
+        if (Array.isArray(json?.invoices)) {
+          list = json.invoices;
+        } else if (Array.isArray(json?.data)) {
+          list = json.data;
+        } else if (Array.isArray(json)) {
+          list = json;
+        }
+
+        setInvoices(list);
+
+        const activeId = selectedInvoiceIdRef.current;
+        if (activeId !== null) {
+          const updatedSelected = list.find((inv) => inv.Id === activeId);
+          if (updatedSelected) {
+            setSelectedInvoice(updatedSelected);
+            await fetchInvoiceDetails(activeId, { silent: true });
+          } else {
+            setSelectedInvoice(null);
+            setItems([]);
+          }
+        }
+      } catch (err) {
+        console.error("Failed to load invoices:", err);
+        if (!silent) {
+          alert("Invoices load nahi huin: " + (err?.message || err));
+        }
+      } finally {
+        isFetchingRef.current = false;
+        if (!silent) setIsSyncing(false);
       }
-    } finally {
-      isFetchingRef.current = false;
-      if (!silent) setIsSyncing(false);
-    }
-  }, [fetchInvoiceDetails]);
+    },
+    [token, activeBaseUrl, logout, fetchInvoiceDetails]
+  );
 
   useEffect(() => {
     loadInvoices({ silent: false });
@@ -112,25 +174,55 @@ export default function InvoiceHistory() {
     }
 
     try {
-      await window.electronAPI.invoices.return(invoiceId);
+      if (!token || !activeBaseUrl) {
+        throw new Error("Server URL ya session set nahi hai.");
+      }
+
+      const res = await fetch(
+        `${activeBaseUrl}/api/invoices/${invoiceId}/return`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+        }
+      );
+
+      if (res.status === 401) {
+        logout();
+        return;
+      }
+
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(json?.message || "Return nahi ho saka");
+      }
+
       alert("Invoice successfully return ho gayi aur stock adjust ho gaya!");
       setSelectedInvoice(null);
       setItems([]);
       await loadInvoices({ silent: true });
     } catch (err) {
-      alert("Return nahi ho saka: " + err.message);
+      alert("Return nahi ho saka: " + (err?.message || err));
     }
   };
 
   const getSummaryText = (inv) => {
     if (inv.ItemsSummary) return inv.ItemsSummary;
     if (inv.itemsSummary) return inv.itemsSummary;
-    const list = Array.isArray(inv.items) ? inv.items : Array.isArray(inv.Items) ? inv.Items : [];
+    const list = Array.isArray(inv.items)
+      ? inv.items
+      : Array.isArray(inv.Items)
+      ? inv.Items
+      : [];
     if (list.length > 0) {
       return list
         .map(
           (it) =>
-            `${it.ProductName || it.name || "Item"} ×${it.Quantity || it.quantity || it.qty || 1}`
+            `${it.ProductName || it.name || "Item"} ×${
+              it.Quantity || it.quantity || it.qty || 1
+            }`
         )
         .join(", ");
     }
@@ -173,14 +265,14 @@ export default function InvoiceHistory() {
           </button>
 
           <div className="text-xs font-bold bg-white px-3.5 py-2 rounded-xl border border-neutral-200 shadow-2xs">
-            Total Invoices: <span className="text-black font-black">{invoices.length}</span>
+            Total Invoices:{" "}
+            <span className="text-black font-black">{invoices.length}</span>
           </div>
         </div>
       </div>
 
       {/* Main Layout Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-        {/* Invoices List Table (Takes 2 cols on lg when open) */}
         <div
           className={`bg-white rounded-2xl border border-neutral-200 p-6 shadow-2xs ${
             selectedInvoice ? "lg:col-span-2" : "lg:col-span-3"
@@ -191,7 +283,6 @@ export default function InvoiceHistory() {
               All Issued Invoices
             </h3>
 
-            {/* Search Bar */}
             <div className="relative w-full sm:w-80">
               <span className="absolute inset-y-0 left-0 flex items-center pl-3 text-neutral-400">
                 <Search size={15} />
@@ -233,7 +324,9 @@ export default function InvoiceHistory() {
                       <tr
                         key={inv.Id}
                         className={`hover:bg-neutral-50/60 transition-colors align-top ${
-                          selectedInvoice?.Id === inv.Id ? "bg-neutral-100/80" : ""
+                          selectedInvoice?.Id === inv.Id
+                            ? "bg-neutral-100/80"
+                            : ""
                         }`}
                       >
                         <td className="py-3.5 px-3 font-extrabold text-neutral-900 whitespace-nowrap">
@@ -241,15 +334,19 @@ export default function InvoiceHistory() {
                         </td>
                         <td className="py-3.5 px-3 font-semibold text-neutral-800 whitespace-nowrap">
                           {inv.CustomerName || (
-                            <span className="text-neutral-400 italic">Walk-in</span>
+                            <span className="text-neutral-400 italic">
+                              Walk-in
+                            </span>
                           )}
                         </td>
                         <td className="py-3.5 px-3 text-neutral-700 min-w-[220px] max-w-[340px]">
                           {invItems.length > 0 ? (
                             <div className="flex flex-wrap gap-1.5">
                               {invItems.map((it, idx) => {
-                                const name = it.ProductName || it.name || "Item";
-                                const qty = it.Quantity || it.quantity || it.qty || 1;
+                                const name =
+                                  it.ProductName || it.name || "Item";
+                                const qty =
+                                  it.Quantity || it.quantity || it.qty || 1;
                                 return (
                                   <span
                                     key={it.Id ?? `${name}-${idx}`}
@@ -265,7 +362,9 @@ export default function InvoiceHistory() {
                               {summaryText}
                             </p>
                           ) : (
-                            <span className="text-neutral-400 italic">No items</span>
+                            <span className="text-neutral-400 italic">
+                              No items
+                            </span>
                           )}
                         </td>
                         <td className="py-3.5 px-3 font-bold text-neutral-900 whitespace-nowrap">
@@ -294,7 +393,9 @@ export default function InvoiceHistory() {
             </div>
           ) : (
             <div className="py-12 text-center bg-neutral-50/60 rounded-xl border border-dashed border-neutral-200">
-              <p className="text-xs font-bold text-neutral-600">Koi invoice nahi mili!</p>
+              <p className="text-xs font-bold text-neutral-600">
+                Koi invoice nahi mili!
+              </p>
               <p className="text-[11px] text-neutral-400 mt-0.5">
                 Apne search query ya filter ko check karein.
               </p>
@@ -302,7 +403,6 @@ export default function InvoiceHistory() {
           )}
         </div>
 
-        {/* Invoice Details & Return Panel (Shows when an invoice is clicked) */}
         {selectedInvoice && (
           <div className="bg-white rounded-2xl border border-neutral-200 p-6 shadow-2xs border-t-4 border-t-rose-500 space-y-5 sticky top-6">
             <div className="flex justify-between items-start">
@@ -334,7 +434,9 @@ export default function InvoiceHistory() {
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-neutral-500 font-medium">Date & Time:</span>
+                <span className="text-neutral-500 font-medium">
+                  Date & Time:
+                </span>
                 <span className="font-semibold text-neutral-700">
                   {new Date(selectedInvoice.CreatedAt).toLocaleString()}
                 </span>
@@ -342,7 +444,8 @@ export default function InvoiceHistory() {
               <div className="flex justify-between pt-2 border-t border-neutral-200/60">
                 <span className="text-neutral-700 font-bold">Total Amount:</span>
                 <span className="font-black text-neutral-900 text-sm">
-                  Rs. {Number(selectedInvoice.Total || 0).toLocaleString("en-PK")}
+                  Rs.{" "}
+                  {Number(selectedInvoice.Total || 0).toLocaleString("en-PK")}
                 </span>
               </div>
             </div>
@@ -356,15 +459,21 @@ export default function InvoiceHistory() {
                 <div className="max-h-72 overflow-y-auto space-y-2 pr-1 custom-scrollbar">
                   {items.map((it, idx) => {
                     const name = it.ProductName || it.name || "Item";
-                    const qty = Number(it.Quantity ?? it.quantity ?? it.qty ?? 1);
-                    const salePrice = Number(it.SalePrice ?? it.salePrice ?? it.price ?? 0);
+                    const qty = Number(
+                      it.Quantity ?? it.quantity ?? it.qty ?? 1
+                    );
+                    const salePrice = Number(
+                      it.SalePrice ?? it.salePrice ?? it.price ?? 0
+                    );
                     return (
                       <div
                         key={it.Id ?? `${name}-${idx}`}
                         className="flex justify-between items-start gap-3 bg-neutral-50 p-3 rounded-xl border border-neutral-200/60 text-xs"
                       >
                         <div className="min-w-0">
-                          <p className="font-bold text-neutral-900 break-words">{name}</p>
+                          <p className="font-bold text-neutral-900 break-words">
+                            {name}
+                          </p>
                           <p className="text-[11px] text-neutral-500 mt-0.5">
                             Qty: {qty} × Rs. {salePrice.toLocaleString("en-PK")}
                           </p>

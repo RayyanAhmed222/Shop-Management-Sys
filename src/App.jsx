@@ -1,5 +1,5 @@
-import { useEffect } from "react";
-import { Routes, Route, Navigate } from "react-router-dom";
+import { useEffect, useRef } from "react";
+import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { ToastContainer } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 
@@ -34,12 +34,21 @@ function RoleRoute({ allowedRoles, children }) {
 
 function ShopAppShell() {
   const { isAuthenticated, isAdmin, user, logout } = useAuth();
+  const { pathname } = useLocation();
+  const mainRef = useRef(null);
+
+  const isDemoMode =
+    Boolean(user?.demo) ||
+    (typeof window !== "undefined" &&
+      window.electronAPI?.electronVersion === "demo-web");
 
   useEffect(() => {
-    if (user?.demo) return;
+    if (isDemoMode) return;
 
     function onUnhandledRejection(event) {
-      const msg = String(event?.reason?.message || event?.reason || "").toLowerCase();
+      const msg = String(
+        event?.reason?.message || event?.reason || ""
+      ).toLowerCase();
       if (
         msg.includes("http 401") ||
         msg.includes("401 unauthorized") ||
@@ -53,7 +62,13 @@ function ShopAppShell() {
     window.addEventListener("unhandledrejection", onUnhandledRejection);
     return () =>
       window.removeEventListener("unhandledrejection", onUnhandledRejection);
-  }, [logout, user?.demo]);
+  }, [logout, isDemoMode]);
+
+  useEffect(() => {
+    if (mainRef.current) {
+      mainRef.current.scrollTop = 0;
+    }
+  }, [pathname]);
 
   if (!isAuthenticated) {
     return <Login />;
@@ -72,17 +87,16 @@ function ShopAppShell() {
         <Navbar />
 
         {/* CONTENT SCROLLABLE AREA */}
-        <main className="flex-1 overflow-y-auto p-6 lg:p-8 bg-neutral-50/50">
+        <main
+          ref={mainRef}
+          className="flex-1 overflow-y-auto p-6 lg:p-8 bg-neutral-50/50"
+        >
           <div className="max-w-7xl mx-auto">
             <Routes>
               <Route
                 path="/"
                 element={
-                  isAdmin ? (
-                    <Dashboard />
-                  ) : (
-                    <Navigate to="/pos" replace />
-                  )
+                  isAdmin ? <Dashboard /> : <Navigate to="/pos" replace />
                 }
               />
 

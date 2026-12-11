@@ -17,7 +17,7 @@ const empty = { name: "", phone: "", address: "" };
 const POLL_INTERVAL_MS = 4000;
 
 export default function Customers() {
-  const { token, logout, serverUrl } = useAuth();
+  const { token, user, logout, serverUrl } = useAuth();
   const [customers, setCustomers] = useState([]);
   const [form, setForm] = useState(empty);
   const [editingId, setEditingId] = useState(null);
@@ -27,6 +27,11 @@ export default function Customers() {
 
   const isFetchingRef = useRef(false);
 
+  const isDemoMode =
+    Boolean(user?.demo) ||
+    (typeof window !== "undefined" &&
+      window.electronAPI?.electronVersion === "demo-web");
+
   const activeBaseUrl = String(serverUrl || getStoredApiBaseUrl()).replace(
     /\/+$/,
     ""
@@ -34,23 +39,25 @@ export default function Customers() {
 
   const apiFetch = useCallback(
     async (path, options = {}) => {
-      if (!token) {
+      if (!token && !isDemoMode) {
         throw new Error("Pehle login karein.");
       }
       if (!activeBaseUrl) {
         throw new Error("Server URL set nahi hai.");
       }
 
+      const headers = {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(options.headers || {}),
+      };
+
       const res = await fetch(`${activeBaseUrl}${path}`, {
         ...options,
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-          ...(options.headers || {}),
-        },
+        headers,
       });
 
-      if (res.status === 401) {
+      if (res.status === 401 && !isDemoMode) {
         logout();
         throw new Error("Session expire ho gaya, dobara login karein.");
       }
@@ -61,24 +68,30 @@ export default function Customers() {
       }
       return data;
     },
-    [token, activeBaseUrl, logout]
+    [token, isDemoMode, activeBaseUrl, logout]
   );
 
   const load = useCallback(
     async ({ silent = false } = {}) => {
-      if (!token || isFetchingRef.current) return;
+      if ((!token && !isDemoMode) || isFetchingRef.current) return;
       isFetchingRef.current = true;
       if (!silent) setIsSyncing(true);
 
       try {
-        const apiData = await apiFetch("/api/customers");
-        const list = Array.isArray(apiData?.customers)
-          ? apiData.customers
-          : Array.isArray(apiData?.data)
-          ? apiData.data
-          : Array.isArray(apiData)
-          ? apiData
-          : [];
+        let list = [];
+        if (isDemoMode && window.electronAPI?.customers?.getAll) {
+          const demoRows = await window.electronAPI.customers.getAll();
+          list = Array.isArray(demoRows) ? demoRows : [];
+        } else {
+          const apiData = await apiFetch("/api/customers");
+          list = Array.isArray(apiData?.customers)
+            ? apiData.customers
+            : Array.isArray(apiData?.data)
+            ? apiData.data
+            : Array.isArray(apiData)
+            ? apiData
+            : [];
+        }
         setCustomers(list);
       } catch (err) {
         console.error("Failed to load customers:", err);
@@ -87,7 +100,7 @@ export default function Customers() {
         if (!silent) setIsSyncing(false);
       }
     },
-    [apiFetch, token]
+    [apiFetch, isDemoMode, token]
   );
 
   useEffect(() => {
@@ -132,7 +145,13 @@ export default function Customers() {
     setIsSaving(true);
 
     try {
-      if (editingId) {
+      if (isDemoMode && window.electronAPI?.customers) {
+        if (editingId) {
+          await window.electronAPI.customers.update({ ...payload, id: editingId });
+        } else {
+          await window.electronAPI.customers.add(payload);
+        }
+      } else if (editingId) {
         await apiFetch(`/api/customers/${editingId}`, {
           method: "PUT",
           body: JSON.stringify({ ...payload, id: editingId }),
@@ -165,7 +184,11 @@ export default function Customers() {
   const handleDelete = async (id) => {
     if (!confirm("Kya aap waqai is customer ko delete karna chahte hain?")) return;
     try {
-      await apiFetch(`/api/customers/${id}`, { method: "DELETE" });
+      if (isDemoMode && window.electronAPI?.customers?.delete) {
+        await window.electronAPI.customers.delete(id);
+      } else {
+        await apiFetch(`/api/customers/${id}`, { method: "DELETE" });
+      }
       if (editingId === id) cancelEdit();
       await load({ silent: true });
     } catch (err) {

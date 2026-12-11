@@ -49,7 +49,11 @@ function readStoredUser() {
 
 function isDemoModeActive() {
   if (import.meta.env.VITE_DEMO_MODE === "true") return true;
-  if (typeof window !== "undefined" && Boolean(window.electronAPI)) {
+  if (
+    typeof window !== "undefined" &&
+    (window.electronAPI?.electronVersion === "demo-web" ||
+      window.electronAPI?.isDemo === true)
+  ) {
     return true;
   }
   return false;
@@ -119,17 +123,18 @@ export function AuthProvider({ children }) {
   const updateServerUrl = useCallback(
     (nextUrl) => {
       const cleanUrl = normalizeBaseUrl(nextUrl);
+      const changed = cleanUrl !== serverUrl;
       setServerUrl(cleanUrl);
       try {
         localStorage.setItem(SERVER_URL_KEY, cleanUrl);
       } catch {
         // ignore storage errors
       }
-      if (!demoActive) {
+      if (!demoActive && changed) {
         logout();
       }
     },
-    [demoActive, logout]
+    [demoActive, logout, serverUrl]
   );
 
   const login = useCallback(

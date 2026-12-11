@@ -15,7 +15,7 @@ const SHOP_NAME = "MERI DUKAN POS";
 const POLL_INTERVAL_MS = 4000;
 
 export default function POS() {
-  const { token, logout, serverUrl } = useAuth();
+  const { token, user, logout, serverUrl } = useAuth();
 
   const [products, setProducts] = useState([]);
   const [customers, setCustomers] = useState([]);
@@ -33,6 +33,11 @@ export default function POS() {
   const resultItemRefs = useRef([]);
   const isFetchingRef = useRef(false);
 
+  const isDemoMode =
+    Boolean(user?.demo) ||
+    (typeof window !== "undefined" &&
+      window.electronAPI?.electronVersion === "demo-web");
+
   const activeBaseUrl = String(serverUrl || getStoredApiBaseUrl()).replace(
     /\/+$/,
     ""
@@ -40,23 +45,25 @@ export default function POS() {
 
   const apiFetch = useCallback(
     async (path, options = {}) => {
-      if (!token) {
+      if (!token && !isDemoMode) {
         throw new Error("Pehle login karein.");
       }
       if (!activeBaseUrl) {
         throw new Error("Server URL set nahi hai.");
       }
 
+      const headers = {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(options.headers || {}),
+      };
+
       const res = await fetch(`${activeBaseUrl}${path}`, {
         ...options,
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-          ...(options.headers || {}),
-        },
+        headers,
       });
 
-      if (res.status === 401) {
+      if (res.status === 401 && !isDemoMode) {
         logout();
         throw new Error("Session expire ho gaya, dobara login karein.");
       }
@@ -68,36 +75,48 @@ export default function POS() {
 
       return data;
     },
-    [token, activeBaseUrl, logout]
+    [token, isDemoMode, activeBaseUrl, logout]
   );
 
   const loadPosData = useCallback(
     async ({ silent = false } = {}) => {
-      if (!token || isFetchingRef.current) return;
+      if ((!token && !isDemoMode) || isFetchingRef.current) return;
       isFetchingRef.current = true;
       if (!silent) setIsSyncing(true);
 
       try {
-        const [prodRes, custRes] = await Promise.all([
-          apiFetch("/api/products"),
-          apiFetch("/api/customers"),
-        ]);
+        let freshProducts = [];
+        let freshCustomers = [];
 
-        const freshProducts = Array.isArray(prodRes?.products)
-          ? prodRes.products
-          : Array.isArray(prodRes?.data)
-          ? prodRes.data
-          : Array.isArray(prodRes)
-          ? prodRes
-          : [];
+        if (isDemoMode && window.electronAPI) {
+          const [demoProds, demoCusts] = await Promise.all([
+            window.electronAPI.products?.getAll?.().catch(() => []),
+            window.electronAPI.customers?.getAll?.().catch(() => []),
+          ]);
+          freshProducts = Array.isArray(demoProds) ? demoProds : [];
+          freshCustomers = Array.isArray(demoCusts) ? demoCusts : [];
+        } else {
+          const [prodRes, custRes] = await Promise.all([
+            apiFetch("/api/products"),
+            apiFetch("/api/customers"),
+          ]);
 
-        const freshCustomers = Array.isArray(custRes?.customers)
-          ? custRes.customers
-          : Array.isArray(custRes?.data)
-          ? custRes.data
-          : Array.isArray(custRes)
-          ? custRes
-          : [];
+          freshProducts = Array.isArray(prodRes?.products)
+            ? prodRes.products
+            : Array.isArray(prodRes?.data)
+            ? prodRes.data
+            : Array.isArray(prodRes)
+            ? prodRes
+            : [];
+
+          freshCustomers = Array.isArray(custRes?.customers)
+            ? custRes.customers
+            : Array.isArray(custRes?.data)
+            ? custRes.data
+            : Array.isArray(custRes)
+            ? custRes
+            : [];
+        }
 
         setProducts(freshProducts);
         setCustomers(freshCustomers);
@@ -125,7 +144,7 @@ export default function POS() {
         if (!silent) setIsSyncing(false);
       }
     },
-    [apiFetch, token]
+    [apiFetch, isDemoMode, token]
   );
 
   useEffect(() => {
@@ -224,10 +243,15 @@ export default function POS() {
     };
 
     try {
-      const result = await apiFetch("/api/invoices", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
+      let result;
+      if (isDemoMode && window.electronAPI?.invoices?.create) {
+        result = await window.electronAPI.invoices.create(payload);
+      } else {
+        result = await apiFetch("/api/invoices", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+      }
 
       const customer = customers.find((c) => c.Id === Number(customerId));
       const fallbackItems = cart.map((c) => ({
@@ -274,6 +298,7 @@ export default function POS() {
     customerId,
     customers,
     isCheckingOut,
+    isDemoMode,
     loadPosData,
     paid,
     remaining,

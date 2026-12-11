@@ -16,7 +16,7 @@ const POLL_INTERVAL_MS = 4000;
 const emptyForm = { name: "", phone: "", address: "" };
 
 export default function Suppliers() {
-  const { token, logout, serverUrl } = useAuth();
+  const { token, user, logout, serverUrl } = useAuth();
 
   const [suppliers, setSuppliers] = useState([]);
   const [form, setForm] = useState(emptyForm);
@@ -33,6 +33,11 @@ export default function Suppliers() {
   const isFetchingRef = useRef(false);
   const payModalIdRef = useRef(null);
 
+  const isDemoMode =
+    Boolean(user?.demo) ||
+    (typeof window !== "undefined" &&
+      window.electronAPI?.electronVersion === "demo-web");
+
   const activeBaseUrl = String(serverUrl || getStoredApiBaseUrl()).replace(
     /\/+$/,
     ""
@@ -44,23 +49,25 @@ export default function Suppliers() {
 
   const apiFetch = useCallback(
     async (path, options = {}) => {
-      if (!token) {
+      if (!token && !isDemoMode) {
         throw new Error("Pehle login karein.");
       }
       if (!activeBaseUrl) {
         throw new Error("Server URL set nahi hai.");
       }
 
+      const headers = {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(options.headers || {}),
+      };
+
       const res = await fetch(`${activeBaseUrl}${path}`, {
         ...options,
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-          ...(options.headers || {}),
-        },
+        headers,
       });
 
-      if (res.status === 401) {
+      if (res.status === 401 && !isDemoMode) {
         logout();
         throw new Error("Session expire ho gaya, dobara login karein.");
       }
@@ -72,24 +79,31 @@ export default function Suppliers() {
 
       return data;
     },
-    [token, activeBaseUrl, logout]
+    [token, isDemoMode, activeBaseUrl, logout]
   );
 
   const load = useCallback(
     async ({ silent = false } = {}) => {
-      if (!token || isFetchingRef.current) return;
+      if ((!token && !isDemoMode) || isFetchingRef.current) return;
       isFetchingRef.current = true;
       if (!silent) setIsSyncing(true);
 
       try {
-        const res = await apiFetch("/api/suppliers");
-        const rawData = Array.isArray(res?.suppliers)
-          ? res.suppliers
-          : Array.isArray(res?.data)
-          ? res.data
-          : Array.isArray(res)
-          ? res
-          : [];
+        let rawData = [];
+
+        if (isDemoMode && window.electronAPI?.suppliers?.getAll) {
+          const demoRows = await window.electronAPI.suppliers.getAll();
+          rawData = Array.isArray(demoRows) ? demoRows : [];
+        } else {
+          const res = await apiFetch("/api/suppliers");
+          rawData = Array.isArray(res?.suppliers)
+            ? res.suppliers
+            : Array.isArray(res?.data)
+            ? res.data
+            : Array.isArray(res)
+            ? res
+            : [];
+        }
 
         setSuppliers(rawData);
 
@@ -120,7 +134,7 @@ export default function Suppliers() {
         if (!silent) setIsSyncing(false);
       }
     },
-    [apiFetch, token]
+    [apiFetch, isDemoMode, token]
   );
 
   useEffect(() => {
@@ -163,10 +177,14 @@ export default function Suppliers() {
 
     setIsSaving(true);
     try {
-      await apiFetch("/api/suppliers", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
+      if (isDemoMode && window.electronAPI?.suppliers?.add) {
+        await window.electronAPI.suppliers.add(payload);
+      } else {
+        await apiFetch("/api/suppliers", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+      }
 
       setForm(emptyForm);
       await load({ silent: true });
@@ -203,10 +221,14 @@ export default function Suppliers() {
 
     setIsPaying(true);
     try {
-      await apiFetch("/api/suppliers/pay", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
+      if (isDemoMode && window.electronAPI?.suppliers?.pay) {
+        await window.electronAPI.suppliers.pay(payload);
+      } else {
+        await apiFetch("/api/suppliers/pay", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+      }
 
       alert(`Rs. ${amount} ki payment ${payModal.name} ko record ho gayi!`);
       setPayModal(null);

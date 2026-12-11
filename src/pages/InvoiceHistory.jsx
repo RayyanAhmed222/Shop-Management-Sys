@@ -13,7 +13,7 @@ import { useAuth, getStoredApiBaseUrl } from "../context/AuthContext.jsx";
 const POLL_INTERVAL_MS = 4000;
 
 export default function InvoiceHistory() {
-  const { token, logout, serverUrl } = useAuth();
+  const { token, user, logout, serverUrl } = useAuth();
 
   const [invoices, setInvoices] = useState([]);
   const [selectedInvoice, setSelectedInvoice] = useState(null);
@@ -23,6 +23,11 @@ export default function InvoiceHistory() {
 
   const isFetchingRef = useRef(false);
   const selectedInvoiceIdRef = useRef(null);
+
+  const isDemoMode =
+    Boolean(user?.demo) ||
+    (typeof window !== "undefined" &&
+      window.electronAPI?.electronVersion === "demo-web");
 
   const activeBaseUrl = String(serverUrl || getStoredApiBaseUrl()).replace(
     /\/+$/,
@@ -43,6 +48,16 @@ export default function InvoiceHistory() {
   const fetchInvoiceDetails = useCallback(
     async (invoiceId, { silent = false } = {}) => {
       try {
+        if (isDemoMode && window.electronAPI?.invoices?.getDetails) {
+          const demoDetails = await window.electronAPI.invoices.getDetails(
+            invoiceId
+          );
+          if (selectedInvoiceIdRef.current === invoiceId) {
+            setItems(extractItemsFromDetails(demoDetails));
+          }
+          return;
+        }
+
         if (!token || !activeBaseUrl) return;
 
         const res = await fetch(
@@ -52,7 +67,7 @@ export default function InvoiceHistory() {
           }
         );
 
-        if (res.status === 401) {
+        if (res.status === 401 && !isDemoMode) {
           logout();
           return;
         }
@@ -73,37 +88,44 @@ export default function InvoiceHistory() {
         }
       }
     },
-    [token, activeBaseUrl, logout]
+    [isDemoMode, token, activeBaseUrl, logout]
   );
 
   const loadInvoices = useCallback(
     async ({ silent = false } = {}) => {
-      if (!token || !activeBaseUrl || isFetchingRef.current) return;
+      if ((!token && !isDemoMode) || isFetchingRef.current) return;
       isFetchingRef.current = true;
       if (!silent) setIsSyncing(true);
 
       try {
-        const res = await fetch(`${activeBaseUrl}/api/invoices`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-
-        if (res.status === 401) {
-          logout();
-          return;
-        }
-
-        const json = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          throw new Error(json?.message || "Invoices load nahi huin.");
-        }
-
         let list = [];
-        if (Array.isArray(json?.invoices)) {
-          list = json.invoices;
-        } else if (Array.isArray(json?.data)) {
-          list = json.data;
-        } else if (Array.isArray(json)) {
-          list = json;
+
+        if (isDemoMode && window.electronAPI?.invoices?.getAll) {
+          const demoRows = await window.electronAPI.invoices.getAll();
+          list = Array.isArray(demoRows) ? demoRows : [];
+        } else {
+          if (!activeBaseUrl) return;
+          const res = await fetch(`${activeBaseUrl}/api/invoices`, {
+            headers: token ? { Authorization: `Bearer ${token}` } : {},
+          });
+
+          if (res.status === 401 && !isDemoMode) {
+            logout();
+            return;
+          }
+
+          const json = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(json?.message || "Invoices load nahi huin.");
+          }
+
+          if (Array.isArray(json?.invoices)) {
+            list = json.invoices;
+          } else if (Array.isArray(json?.data)) {
+            list = json.data;
+          } else if (Array.isArray(json)) {
+            list = json;
+          }
         }
 
         setInvoices(list);
@@ -129,7 +151,7 @@ export default function InvoiceHistory() {
         if (!silent) setIsSyncing(false);
       }
     },
-    [token, activeBaseUrl, logout, fetchInvoiceDetails]
+    [token, isDemoMode, activeBaseUrl, logout, fetchInvoiceDetails]
   );
 
   useEffect(() => {
@@ -174,29 +196,33 @@ export default function InvoiceHistory() {
     }
 
     try {
-      if (!token || !activeBaseUrl) {
-        throw new Error("Server URL ya session set nahi hai.");
-      }
-
-      const res = await fetch(
-        `${activeBaseUrl}/api/invoices/${invoiceId}/return`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
+      if (isDemoMode && window.electronAPI?.invoices?.return) {
+        await window.electronAPI.invoices.return(invoiceId);
+      } else {
+        if (!token || !activeBaseUrl) {
+          throw new Error("Server URL ya session set nahi hai.");
         }
-      );
 
-      if (res.status === 401) {
-        logout();
-        return;
-      }
+        const res = await fetch(
+          `${activeBaseUrl}/api/invoices/${invoiceId}/return`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+          }
+        );
 
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(json?.message || "Return nahi ho saka");
+        if (res.status === 401 && !isDemoMode) {
+          logout();
+          return;
+        }
+
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(json?.message || "Return nahi ho saka");
+        }
       }
 
       alert("Invoice successfully return ho gayi aur stock adjust ho gaya!");

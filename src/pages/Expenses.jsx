@@ -32,7 +32,7 @@ const empty = {
 };
 
 export default function Expenses() {
-  const { token, logout, serverUrl } = useAuth();
+  const { token, user, logout, serverUrl } = useAuth();
   const [expenses, setExpenses] = useState([]);
   const [form, setForm] = useState(empty);
   const [search, setSearch] = useState("");
@@ -41,6 +41,11 @@ export default function Expenses() {
 
   const isFetchingRef = useRef(false);
 
+  const isDemoMode =
+    Boolean(user?.demo) ||
+    (typeof window !== "undefined" &&
+      window.electronAPI?.electronVersion === "demo-web");
+
   const activeBaseUrl = String(serverUrl || getStoredApiBaseUrl()).replace(
     /\/+$/,
     ""
@@ -48,23 +53,25 @@ export default function Expenses() {
 
   const apiFetch = useCallback(
     async (path, options = {}) => {
-      if (!token) {
+      if (!token && !isDemoMode) {
         throw new Error("Pehle login karein.");
       }
       if (!activeBaseUrl) {
         throw new Error("Server URL set nahi hai.");
       }
 
+      const headers = {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(options.headers || {}),
+      };
+
       const res = await fetch(`${activeBaseUrl}${path}`, {
         ...options,
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-          ...(options.headers || {}),
-        },
+        headers,
       });
 
-      if (res.status === 401) {
+      if (res.status === 401 && !isDemoMode) {
         logout();
         throw new Error("Session expire ho gaya, dobara login karein.");
       }
@@ -76,24 +83,30 @@ export default function Expenses() {
 
       return data;
     },
-    [token, activeBaseUrl, logout]
+    [token, isDemoMode, activeBaseUrl, logout]
   );
 
   const load = useCallback(
     async ({ silent = false } = {}) => {
-      if (!token || isFetchingRef.current) return;
+      if ((!token && !isDemoMode) || isFetchingRef.current) return;
       isFetchingRef.current = true;
       if (!silent) setIsSyncing(true);
 
       try {
-        const apiData = await apiFetch("/api/expenses");
-        const list = Array.isArray(apiData?.expenses)
-          ? apiData.expenses
-          : Array.isArray(apiData?.data)
-          ? apiData.data
-          : Array.isArray(apiData)
-          ? apiData
-          : [];
+        let list = [];
+        if (isDemoMode && window.electronAPI?.expenses?.getAll) {
+          const demoRows = await window.electronAPI.expenses.getAll();
+          list = Array.isArray(demoRows) ? demoRows : [];
+        } else {
+          const apiData = await apiFetch("/api/expenses");
+          list = Array.isArray(apiData?.expenses)
+            ? apiData.expenses
+            : Array.isArray(apiData?.data)
+            ? apiData.data
+            : Array.isArray(apiData)
+            ? apiData
+            : [];
+        }
         setExpenses(list);
       } catch (err) {
         console.error("Failed to load expenses:", err);
@@ -105,7 +118,7 @@ export default function Expenses() {
         if (!silent) setIsSyncing(false);
       }
     },
-    [apiFetch, token]
+    [apiFetch, isDemoMode, token]
   );
 
   useEffect(() => {
@@ -163,10 +176,14 @@ export default function Expenses() {
 
     setIsSaving(true);
     try {
-      await apiFetch("/api/expenses", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
+      if (isDemoMode && window.electronAPI?.expenses?.add) {
+        await window.electronAPI.expenses.add(payload);
+      } else {
+        await apiFetch("/api/expenses", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+      }
 
       setForm({ ...empty, expenseDate: getToday() });
       await load({ silent: true });
@@ -182,7 +199,11 @@ export default function Expenses() {
   const handleDelete = async (id) => {
     if (confirm("Kya tum ye expense delete karna chahte ho?")) {
       try {
-        await apiFetch(`/api/expenses/${id}`, { method: "DELETE" });
+        if (isDemoMode && window.electronAPI?.expenses?.delete) {
+          await window.electronAPI.expenses.delete(id);
+        } else {
+          await apiFetch(`/api/expenses/${id}`, { method: "DELETE" });
+        }
         await load({ silent: true });
       } catch (err) {
         alert("Delete nahi hua: " + (err?.message || err));

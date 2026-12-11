@@ -34,6 +34,24 @@ function toSafeNumber(v, fallback = 0) {
   return Number.isFinite(n) ? n : fallback;
 }
 
+function toIsoDate(dateObj = new Date()) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+  const d = String(dateObj.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function isSameDay(val, targetIsoDate) {
+  if (!val) return false;
+  const s = String(val);
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+    return s.slice(0, 10) === targetIsoDate;
+  }
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return false;
+  return toIsoDate(d) === targetIsoDate;
+}
+
 const PIE_COLORS = [
   "#0f172a",
   "#10b981",
@@ -59,10 +77,98 @@ export default function Dashboard() {
 
   const isFetchingRef = useRef(false);
 
+  const isDemoMode =
+    Boolean(user?.demo) ||
+    (typeof window !== "undefined" &&
+      window.electronAPI?.electronVersion === "demo-web");
+
   const activeBaseUrl = String(serverUrl || getStoredApiBaseUrl()).replace(
     /\/+$/,
     ""
   );
+
+  const fetchFromDemoApi = useCallback(async () => {
+    const api = typeof window !== "undefined" ? window.electronAPI : null;
+    if (!api) return { ok: false };
+
+    const [
+      rawStats,
+      rawProducts,
+      rawCustomers,
+      rawExpenses,
+      rawInvoices,
+      rawSuppliers,
+    ] = await Promise.all([
+      api.dashboardStats?.get?.().catch(() => null),
+      api.products?.getAll?.().catch(() => []),
+      api.customers?.getAll?.().catch(() => []),
+      api.expenses?.getAll?.().catch(() => []),
+      api.invoices?.getAll?.().catch(() => []),
+      api.suppliers?.getAll?.().catch(() => []),
+    ]);
+
+    const prods = Array.isArray(rawProducts) ? rawProducts : [];
+    const custs = Array.isArray(rawCustomers) ? rawCustomers : [];
+    const exps = Array.isArray(rawExpenses) ? rawExpenses : [];
+    const invs = Array.isArray(rawInvoices) ? rawInvoices : [];
+    const supps = Array.isArray(rawSuppliers) ? rawSuppliers : [];
+
+    const todayIso = toIsoDate(new Date());
+    const todaySales = invs
+      .filter((inv) => isSameDay(inv.CreatedAt ?? inv.createdAt, todayIso))
+      .reduce((sum, inv) => sum + toSafeNumber(inv.Total ?? inv.total, 0), 0);
+
+    const todayExpenses = exps
+      .filter((exp) =>
+        isSameDay(exp.ExpenseDate ?? exp.CreatedAt ?? exp.createdAt, todayIso)
+      )
+      .reduce((sum, exp) => sum + toSafeNumber(exp.Amount ?? exp.amount, 0), 0);
+
+    const totalUdhaar = custs.reduce(
+      (sum, c) => sum + Math.max(0, toSafeNumber(c.Balance, 0)),
+      0
+    );
+
+    const computedProfit =
+      rawStats?.todayProfit !== undefined
+        ? toSafeNumber(rawStats.todayProfit, 0)
+        : Math.max(0, Math.round(todaySales * 0.25) - todayExpenses);
+
+    return {
+      ok: true,
+      stats: {
+        todaySales:
+          rawStats?.todaySales !== undefined
+            ? toSafeNumber(rawStats.todaySales, todaySales)
+            : todaySales,
+        todayProfit: computedProfit,
+        todayExpenses:
+          rawStats?.todayExpenses !== undefined
+            ? toSafeNumber(rawStats.todayExpenses, todayExpenses)
+            : todayExpenses,
+        totalUdhaar:
+          rawStats?.totalUdhaar !== undefined
+            ? toSafeNumber(rawStats.totalUdhaar, totalUdhaar)
+            : totalUdhaar,
+        totalInvoices:
+          rawStats?.totalInvoices !== undefined
+            ? toSafeNumber(rawStats.totalInvoices, invs.length)
+            : invs.length,
+        totalCustomers:
+          rawStats?.totalCustomers !== undefined
+            ? toSafeNumber(rawStats.totalCustomers, custs.length)
+            : custs.length,
+        totalSuppliers:
+          rawStats?.totalSuppliers !== undefined
+            ? toSafeNumber(rawStats.totalSuppliers, supps.length)
+            : supps.length,
+      },
+      products: prods,
+      customers: custs,
+      expenses: exps,
+      invoices: invs,
+    };
+  }, []);
 
   const fetchFromApi = useCallback(async () => {
     if (!token || !activeBaseUrl) {
@@ -127,6 +233,22 @@ export default function Dashboard() {
       if (!silent) setIsSyncing(true);
 
       try {
+        if (isDemoMode) {
+          const demoResult = await fetchFromDemoApi();
+          if (demoResult.ok) {
+            if (demoResult.stats) setStats(demoResult.stats);
+            if (Array.isArray(demoResult.products))
+              setProducts(demoResult.products);
+            if (Array.isArray(demoResult.customers))
+              setUdhaarCustomers(demoResult.customers);
+            if (Array.isArray(demoResult.expenses))
+              setExpenses(demoResult.expenses);
+            if (Array.isArray(demoResult.invoices))
+              setInvoices(demoResult.invoices);
+          }
+          return;
+        }
+
         if (!token) return;
 
         const apiResult = await fetchFromApi();
@@ -151,7 +273,7 @@ export default function Dashboard() {
         if (!silent) setIsSyncing(false);
       }
     },
-    [token, logout, fetchFromApi]
+    [isDemoMode, fetchFromDemoApi, token, fetchFromApi, logout]
   );
 
   useEffect(() => {

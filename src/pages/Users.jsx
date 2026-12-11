@@ -13,6 +13,36 @@ import {
 import { toast } from "react-toastify";
 import { useAuth, getStoredApiBaseUrl } from "../context/AuthContext.jsx";
 
+const normalizeDemoUser = (raw, idx) => {
+  const id = raw?.Id ?? raw?.id ?? raw?.userId ?? `demo-user-${idx + 1}`;
+  const fullName =
+    raw?.FullName ?? raw?.fullName ?? raw?.name ?? raw?.Name ?? "Staff Member";
+  const username =
+    raw?.Username ??
+    raw?.username ??
+    String(fullName)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_");
+  const email = raw?.Email ?? raw?.email ?? `${username}@demo.local`;
+  const role = String(raw?.Role ?? raw?.role ?? "user").toLowerCase();
+  const isActive =
+    typeof raw?.IsActive === "boolean"
+      ? raw.IsActive
+      : typeof raw?.isActive === "boolean"
+      ? raw.isActive
+      : String(raw?.status ?? "active").toLowerCase() !== "inactive";
+
+  return {
+    ...raw,
+    Id: id,
+    FullName: fullName,
+    Username: username,
+    Email: email,
+    Role: role,
+    IsActive: isActive,
+  };
+};
+
 export default function Users() {
   const { token, user: currentUser, logout, serverUrl } = useAuth();
 
@@ -33,6 +63,11 @@ export default function Users() {
   const [newPassword, setNewPassword] = useState("");
   const [resettingPass, setResettingPass] = useState(false);
 
+  const isDemoMode =
+    Boolean(currentUser?.demo) ||
+    (typeof window !== "undefined" &&
+      window.electronAPI?.electronVersion === "demo-web");
+
   const activeBaseUrl = String(serverUrl || getStoredApiBaseUrl()).replace(
     /\/+$/,
     ""
@@ -41,14 +76,14 @@ export default function Users() {
   const authHeaders = useCallback(
     () => ({
       "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
     }),
     [token]
   );
 
   const apiFetch = useCallback(
     async (path, options = {}) => {
-      if (!token) {
+      if (!token && !isDemoMode) {
         throw new Error("Pehle login karein.");
       }
       if (!activeBaseUrl) {
@@ -63,7 +98,7 @@ export default function Users() {
         },
       });
 
-      if (res.status === 401) {
+      if (res.status === 401 && !isDemoMode) {
         logout();
         throw new Error("Session expire ho gaya, dobara login karein.");
       }
@@ -75,13 +110,28 @@ export default function Users() {
 
       return data;
     },
-    [activeBaseUrl, authHeaders, logout, token]
+    [activeBaseUrl, authHeaders, isDemoMode, logout, token]
   );
 
   const fetchUsers = useCallback(async () => {
-    if (!token) return;
+    if (!token && !isDemoMode) return;
     setLoading(true);
     try {
+      const api = typeof window !== "undefined" ? window.electronAPI : null;
+
+      if (isDemoMode && api?.users?.getAll) {
+        const rawList = await api.users.getAll().catch(() => []);
+        const list = Array.isArray(rawList?.users)
+          ? rawList.users
+          : Array.isArray(rawList?.data)
+          ? rawList.data
+          : Array.isArray(rawList)
+          ? rawList
+          : [];
+        setUsers(list.map(normalizeDemoUser));
+        return;
+      }
+
       const data = await apiFetch("/api/users");
       const list = Array.isArray(data?.users)
         ? data.users
@@ -98,7 +148,7 @@ export default function Users() {
     } finally {
       setLoading(false);
     }
-  }, [apiFetch, token]);
+  }, [apiFetch, isDemoMode, token]);
 
   useEffect(() => {
     fetchUsers();
@@ -111,27 +161,42 @@ export default function Users() {
       return;
     }
 
+    const payload = {
+      fullName: fullName.trim(),
+      username: username.trim(),
+      email: email.trim(),
+      password,
+      role,
+    };
+
     setCreating(true);
     try {
-      const data = await apiFetch("/api/users", {
-        method: "POST",
-        body: JSON.stringify({
-          fullName: fullName.trim(),
-          username: username.trim(),
-          email: email.trim(),
-          password,
-          role,
-        }),
-      });
+      const api = typeof window !== "undefined" ? window.electronAPI : null;
+      let message = "Naya user ban gaya!";
 
-      toast.success(data.message || "Naya user ban gaya!");
+      if (isDemoMode && api?.users) {
+        const createFn = api.users.create ?? api.users.add;
+        if (!createFn) {
+          throw new Error("Demo user create method available nahi hai.");
+        }
+        const res = await createFn(payload);
+        if (res?.message) message = res.message;
+      } else {
+        const data = await apiFetch("/api/users", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        if (data?.message) message = data.message;
+      }
+
+      toast.success(message);
       setFullName("");
       setUsername("");
       setEmail("");
       setPassword("");
       setRole("user");
       setShowCreateForm(false);
-      fetchUsers();
+      await fetchUsers();
     } catch (err) {
       toast.error(err.message || "Create user failed.");
     } finally {
@@ -142,13 +207,29 @@ export default function Users() {
   const handleToggleStatus = async (targetUser) => {
     const nextActive = !targetUser.IsActive;
     try {
-      const data = await apiFetch(`/api/users/${targetUser.Id}/status`, {
-        method: "PATCH",
-        body: JSON.stringify({ isActive: nextActive }),
-      });
+      const api = typeof window !== "undefined" ? window.electronAPI : null;
+      let message = "Status update ho gaya.";
 
-      toast.success(data.message || "Status update ho gaya.");
-      fetchUsers();
+      if (isDemoMode && api?.users) {
+        const statusFn =
+          api.users.updateStatus ??
+          api.users.setStatus ??
+          api.users.toggleStatus;
+        if (!statusFn) {
+          throw new Error("Demo status update method available nahi hai.");
+        }
+        const res = await statusFn(targetUser.Id, nextActive);
+        if (res?.message) message = res.message;
+      } else {
+        const data = await apiFetch(`/api/users/${targetUser.Id}/status`, {
+          method: "PATCH",
+          body: JSON.stringify({ isActive: nextActive }),
+        });
+        if (data?.message) message = data.message;
+      }
+
+      toast.success(message);
+      await fetchUsers();
     } catch (err) {
       toast.error(err.message || "Status update failed.");
     }
@@ -163,12 +244,25 @@ export default function Users() {
 
     setResettingPass(true);
     try {
-      const data = await apiFetch(`/api/users/${resetTarget.Id}/password`, {
-        method: "PATCH",
-        body: JSON.stringify({ newPassword }),
-      });
+      const api = typeof window !== "undefined" ? window.electronAPI : null;
+      let message = "Password reset ho gaya.";
 
-      toast.success(data.message || "Password reset ho gaya.");
+      if (isDemoMode && api?.users) {
+        const resetFn = api.users.resetPassword ?? api.users.updatePassword;
+        if (!resetFn) {
+          throw new Error("Demo password reset method available nahi hai.");
+        }
+        const res = await resetFn(resetTarget.Id, newPassword);
+        if (res?.message) message = res.message;
+      } else {
+        const data = await apiFetch(`/api/users/${resetTarget.Id}/password`, {
+          method: "PATCH",
+          body: JSON.stringify({ newPassword }),
+        });
+        if (data?.message) message = data.message;
+      }
+
+      toast.success(message);
       setResetTarget(null);
       setNewPassword("");
     } catch (err) {
@@ -185,12 +279,21 @@ export default function Users() {
     if (!confirmed) return;
 
     try {
-      const data = await apiFetch(`/api/users/${targetUser.Id}`, {
-        method: "DELETE",
-      });
+      const api = typeof window !== "undefined" ? window.electronAPI : null;
+      let message = "User delete ho gaya.";
 
-      toast.success(data.message || "User delete ho gaya.");
-      fetchUsers();
+      if (isDemoMode && api?.users?.delete) {
+        const res = await api.users.delete(targetUser.Id);
+        if (res?.message) message = res.message;
+      } else {
+        const data = await apiFetch(`/api/users/${targetUser.Id}`, {
+          method: "DELETE",
+        });
+        if (data?.message) message = data.message;
+      }
+
+      toast.success(message);
+      await fetchUsers();
     } catch (err) {
       toast.error(err.message || "Delete failed.");
     }
@@ -357,26 +460,40 @@ export default function Users() {
             <tbody className="divide-y divide-neutral-100 text-sm">
               {loading ? (
                 <tr>
-                  <td colSpan={5} className="py-8 text-center text-xs text-neutral-500">
+                  <td
+                    colSpan={5}
+                    className="py-8 text-center text-xs text-neutral-500"
+                  >
                     Loading users...
                   </td>
                 </tr>
               ) : users.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-8 text-center text-xs text-neutral-500">
+                  <td
+                    colSpan={5}
+                    className="py-8 text-center text-xs text-neutral-500"
+                  >
                     Koi user nahi mila.
                   </td>
                 </tr>
               ) : (
                 users.map((u) => {
-                  const isSelf = currentUser?.id === u.Id;
+                  const isSelf =
+                    currentUser?.id != null &&
+                    String(currentUser.id) === String(u.Id);
                   return (
                     <tr key={u.Id} className="hover:bg-neutral-50/60">
                       <td className="py-3.5 px-4">
-                        <p className="font-bold text-neutral-900">{u.FullName}</p>
-                        <p className="text-xs text-neutral-500">@{u.Username}</p>
+                        <p className="font-bold text-neutral-900">
+                          {u.FullName}
+                        </p>
+                        <p className="text-xs text-neutral-500">
+                          @{u.Username}
+                        </p>
                       </td>
-                      <td className="py-3.5 px-4 text-xs text-neutral-700">{u.Email}</td>
+                      <td className="py-3.5 px-4 text-xs text-neutral-700">
+                        {u.Email}
+                      </td>
                       <td className="py-3.5 px-4">
                         <span
                           className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase ${
@@ -385,7 +502,9 @@ export default function Users() {
                               : "bg-neutral-100 text-neutral-700"
                           }`}
                         >
-                          {u.Role === "admin" && <ShieldCheck className="w-3 h-3" />}
+                          {u.Role === "admin" && (
+                            <ShieldCheck className="w-3 h-3" />
+                          )}
                           {u.Role === "admin" ? "Admin" : "Staff"}
                         </span>
                       </td>

@@ -15,7 +15,7 @@ import { useAuth, getStoredApiBaseUrl } from "../context/AuthContext.jsx";
 const POLL_INTERVAL_MS = 4000;
 
 export default function Udhaar() {
-  const { token, logout, serverUrl } = useAuth();
+  const { token, user, logout, serverUrl } = useAuth();
 
   const [balances, setBalances] = useState([]);
   const [selected, setSelected] = useState(null);
@@ -30,12 +30,17 @@ export default function Udhaar() {
   const isFetchingRef = useRef(false);
   const selectedIdRef = useRef(null);
 
+  const isDemoMode =
+    Boolean(user?.demo) ||
+    (typeof window !== "undefined" &&
+      window.electronAPI?.electronVersion === "demo-web");
+
   const activeBaseUrl = String(serverUrl || getStoredApiBaseUrl()).replace(
     /\/+$/,
     ""
   );
 
-  const getCustomerId = (c) => c?.Id ?? c?.CustomerId ?? null;
+  const getCustomerId = (c) => c?.Id ?? c?.CustomerId ?? c?.id ?? null;
 
   useEffect(() => {
     selectedIdRef.current = getCustomerId(selected);
@@ -43,23 +48,25 @@ export default function Udhaar() {
 
   const apiFetch = useCallback(
     async (path, options = {}) => {
-      if (!token) {
+      if (!token && !isDemoMode) {
         throw new Error("Pehle login karein.");
       }
       if (!activeBaseUrl) {
         throw new Error("Server URL set nahi hai.");
       }
 
+      const headers = {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(options.headers || {}),
+      };
+
       const res = await fetch(`${activeBaseUrl}${path}`, {
         ...options,
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-          ...(options.headers || {}),
-        },
+        headers,
       });
 
-      if (res.status === 401) {
+      if (res.status === 401 && !isDemoMode) {
         logout();
         throw new Error("Session expire ho gaya, dobara login karein.");
       }
@@ -71,37 +78,77 @@ export default function Udhaar() {
 
       return data;
     },
-    [token, activeBaseUrl, logout]
+    [token, isDemoMode, activeBaseUrl, logout]
   );
 
   const fetchBalancesList = useCallback(async () => {
-    const res = await apiFetch("/api/udhaar/balances");
-    const rawData = Array.isArray(res?.balances)
-      ? res.balances
-      : Array.isArray(res?.data)
-      ? res.data
-      : Array.isArray(res)
-      ? res
-      : [];
+    const api = typeof window !== "undefined" ? window.electronAPI : null;
+    let rawData = [];
+
+    if (isDemoMode && api) {
+      const demoRes = await (
+        api.udhaar?.getBalances?.() ??
+        api.udhaar?.getAll?.() ??
+        api.customers?.getAll?.() ??
+        Promise.resolve([])
+      ).catch(() => []);
+
+      rawData = Array.isArray(demoRes?.balances)
+        ? demoRes.balances
+        : Array.isArray(demoRes?.data)
+        ? demoRes.data
+        : Array.isArray(demoRes)
+        ? demoRes
+        : [];
+    } else {
+      const res = await apiFetch("/api/udhaar/balances");
+      rawData = Array.isArray(res?.balances)
+        ? res.balances
+        : Array.isArray(res?.data)
+        ? res.data
+        : Array.isArray(res)
+        ? res
+        : [];
+    }
 
     return rawData.map((c, idx) => ({
       ...c,
       Id: getCustomerId(c) ?? `cust-${idx}`,
+      Balance: Number(c?.Balance ?? c?.balance ?? 0),
     }));
-  }, [apiFetch]);
+  }, [apiFetch, isDemoMode]);
 
   const loadLedger = useCallback(
     async (customerId) => {
       if (customerId == null) return;
       try {
-        const res = await apiFetch(`/api/udhaar/ledger/${customerId}`);
-        const rawLedger = Array.isArray(res?.ledger)
-          ? res.ledger
-          : Array.isArray(res?.data)
-          ? res.data
-          : Array.isArray(res)
-          ? res
-          : [];
+        const api = typeof window !== "undefined" ? window.electronAPI : null;
+        let rawLedger = [];
+
+        if (isDemoMode && api) {
+          const demoLedger = await (
+            api.udhaar?.getLedger?.(customerId) ??
+            api.udhaar?.ledger?.(customerId) ??
+            Promise.resolve([])
+          ).catch(() => []);
+
+          rawLedger = Array.isArray(demoLedger?.ledger)
+            ? demoLedger.ledger
+            : Array.isArray(demoLedger?.data)
+            ? demoLedger.data
+            : Array.isArray(demoLedger)
+            ? demoLedger
+            : [];
+        } else {
+          const res = await apiFetch(`/api/udhaar/ledger/${customerId}`);
+          rawLedger = Array.isArray(res?.ledger)
+            ? res.ledger
+            : Array.isArray(res?.data)
+            ? res.data
+            : Array.isArray(res)
+            ? res
+            : [];
+        }
 
         if (selectedIdRef.current === customerId) {
           setLedger(rawLedger);
@@ -110,12 +157,12 @@ export default function Udhaar() {
         console.error("Failed to load ledger:", err);
       }
     },
-    [apiFetch]
+    [apiFetch, isDemoMode]
   );
 
   const loadBalances = useCallback(
     async ({ silent = false } = {}) => {
-      if (!token || isFetchingRef.current) return;
+      if ((!token && !isDemoMode) || isFetchingRef.current) return;
       isFetchingRef.current = true;
       if (!silent) setIsSyncing(true);
 
@@ -143,7 +190,7 @@ export default function Udhaar() {
         if (!silent) setIsSyncing(false);
       }
     },
-    [fetchBalancesList, loadLedger, token]
+    [fetchBalancesList, isDemoMode, loadLedger, token]
   );
 
   useEffect(() => {
@@ -200,10 +247,20 @@ export default function Udhaar() {
 
     setIsSaving(true);
     try {
-      await apiFetch("/api/udhaar/add", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
+      const api = typeof window !== "undefined" ? window.electronAPI : null;
+      if (isDemoMode && api) {
+        const addFn =
+          api.udhaar?.add ?? api.udhaar?.addEntry ?? api.udhaar?.create;
+        if (!addFn) {
+          throw new Error("Demo udhaar entry method available nahi hai.");
+        }
+        await addFn(payload);
+      } else {
+        await apiFetch("/api/udhaar/add", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+      }
 
       setAmount("");
       setNote("");

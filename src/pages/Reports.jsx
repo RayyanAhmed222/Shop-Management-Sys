@@ -21,8 +21,19 @@ const formatDateLocal = (date) => {
   return `${year}-${month}-${day}`;
 };
 
+const extractIsoDate = (val) => {
+  if (!val) return "";
+  const str = String(val);
+  if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
+    return str.slice(0, 10);
+  }
+  const d = new Date(str);
+  if (Number.isNaN(d.getTime())) return "";
+  return formatDateLocal(d);
+};
+
 export default function Reports() {
-  const { token, logout, serverUrl } = useAuth();
+  const { token, user, logout, serverUrl } = useAuth();
 
   const today = new Date();
   const todayStr = formatDateLocal(today);
@@ -40,6 +51,11 @@ export default function Reports() {
   const isFetchingRef = useRef(false);
   const datesRef = useRef({ startDate: thirtyDaysAgo, endDate: todayStr });
 
+  const isDemoMode =
+    Boolean(user?.demo) ||
+    (typeof window !== "undefined" &&
+      window.electronAPI?.electronVersion === "demo-web");
+
   const activeBaseUrl = String(serverUrl || getStoredApiBaseUrl()).replace(
     /\/+$/,
     ""
@@ -51,7 +67,7 @@ export default function Reports() {
 
   const apiFetch = useCallback(
     async (path) => {
-      if (!token) {
+      if (!token && !isDemoMode) {
         throw new Error("Pehle login karein.");
       }
       if (!activeBaseUrl) {
@@ -59,12 +75,10 @@ export default function Reports() {
       }
 
       const res = await fetch(`${activeBaseUrl}${path}`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
 
-      if (res.status === 401) {
+      if (res.status === 401 && !isDemoMode) {
         logout();
         throw new Error("Session expire ho gaya, dobara login karein.");
       }
@@ -78,18 +92,106 @@ export default function Reports() {
 
       return data;
     },
-    [token, activeBaseUrl, logout]
+    [token, isDemoMode, activeBaseUrl, logout]
   );
+
+  const buildDemoReports = useCallback(async (range) => {
+    const api = typeof window !== "undefined" ? window.electronAPI : null;
+    if (!api) {
+      return { nextSales: [], nextExpenses: [] };
+    }
+
+    const [rawInvoices, rawExpenses] = await Promise.all([
+      api.invoices?.getAll?.().catch(() => []),
+      api.expenses?.getAll?.().catch(() => []),
+    ]);
+
+    const invoices = Array.isArray(rawInvoices) ? rawInvoices : [];
+    const expenses = Array.isArray(rawExpenses) ? rawExpenses : [];
+
+    const from = range?.startDate || "";
+    const to = range?.endDate || "";
+
+    const inRange = (iso) => {
+      if (!iso) return false;
+      if (from && iso < from) return false;
+      if (to && iso > to) return false;
+      return true;
+    };
+
+    const groupedByDate = new Map();
+
+    for (const inv of invoices) {
+      const dayKey = extractIsoDate(inv.CreatedAt ?? inv.createdAt);
+      if (!inRange(dayKey)) continue;
+
+      const total = Number(inv.Total ?? inv.total ?? 0) || 0;
+      const paid = Number(inv.Paid ?? inv.paid ?? total) || 0;
+
+      const itemsList = Array.isArray(inv.items)
+        ? inv.items
+        : Array.isArray(inv.Items)
+        ? inv.Items
+        : [];
+
+      const itemsProfit = itemsList.reduce((acc, item) => {
+        const qty = Number(item.Quantity ?? item.quantity ?? item.qty ?? 0) || 0;
+        const salePrice = Number(item.SalePrice ?? item.salePrice ?? item.price ?? 0) || 0;
+        const costPrice = Number(item.CostPrice ?? item.costPrice ?? salePrice * 0.75) || 0;
+        return acc + (salePrice - costPrice) * qty;
+      }, 0);
+
+      const profit = itemsList.length > 0 ? itemsProfit : total * 0.25;
+
+      const existing = groupedByDate.get(dayKey) || {
+        SaleDate: dayKey,
+        TotalInvoices: 0,
+        TotalSales: 0,
+        TotalPaid: 0,
+        TotalProfit: 0,
+      };
+
+      existing.TotalInvoices += 1;
+      existing.TotalSales += total;
+      existing.TotalPaid += paid;
+      existing.TotalProfit += profit;
+
+      groupedByDate.set(dayKey, existing);
+    }
+
+    const nextSales = Array.from(groupedByDate.values()).sort((a, b) =>
+      String(b.SaleDate).localeCompare(String(a.SaleDate))
+    );
+
+    const nextExpenses = expenses
+      .filter((exp) =>
+        inRange(extractIsoDate(exp.ExpenseDate ?? exp.CreatedAt ?? exp.createdAt))
+      )
+      .sort((a, b) => {
+        const da = extractIsoDate(a.ExpenseDate ?? a.CreatedAt);
+        const db = extractIsoDate(b.ExpenseDate ?? b.CreatedAt);
+        return String(db).localeCompare(String(da));
+      });
+
+    return { nextSales, nextExpenses };
+  }, []);
 
   const fetchReports = useCallback(
     async ({ silent = false, range } = {}) => {
-      if (!token || isFetchingRef.current) return;
+      if ((!token && !isDemoMode) || isFetchingRef.current) return;
       isFetchingRef.current = true;
       if (!silent) setLoading(true);
 
       const activeRange = range || datesRef.current;
 
       try {
+        if (isDemoMode) {
+          const { nextSales, nextExpenses } = await buildDemoReports(activeRange);
+          setSalesReport(nextSales);
+          setExpensesReport(nextExpenses);
+          return;
+        }
+
         const params = new URLSearchParams({
           startDate: activeRange.startDate,
           endDate: activeRange.endDate,
@@ -128,7 +230,7 @@ export default function Reports() {
         if (!silent) setLoading(false);
       }
     },
-    [apiFetch, token]
+    [apiFetch, buildDemoReports, isDemoMode, token]
   );
 
   useEffect(() => {

@@ -28,7 +28,7 @@ const emptyForm = {
 };
 
 export default function InventoryAndPurchases() {
-  const { token, logout, serverUrl } = useAuth();
+  const { token, user, logout, serverUrl } = useAuth();
 
   const [products, setProducts] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
@@ -42,6 +42,11 @@ export default function InventoryAndPurchases() {
 
   const isFetchingRef = useRef(false);
 
+  const isDemoMode =
+    Boolean(user?.demo) ||
+    (typeof window !== "undefined" &&
+      window.electronAPI?.electronVersion === "demo-web");
+
   const activeBaseUrl = String(serverUrl || getStoredApiBaseUrl()).replace(
     /\/+$/,
     ""
@@ -49,23 +54,25 @@ export default function InventoryAndPurchases() {
 
   const apiFetch = useCallback(
     async (path, options = {}) => {
-      if (!token) {
+      if (!token && !isDemoMode) {
         throw new Error("Pehle login karein.");
       }
       if (!activeBaseUrl) {
         throw new Error("Server URL set nahi hai.");
       }
 
+      const headers = {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(options.headers || {}),
+      };
+
       const res = await fetch(`${activeBaseUrl}${path}`, {
         ...options,
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-          ...(options.headers || {}),
-        },
+        headers,
       });
 
-      if (res.status === 401) {
+      if (res.status === 401 && !isDemoMode) {
         logout();
         throw new Error("Session expire ho gaya, dobara login karein.");
       }
@@ -77,45 +84,61 @@ export default function InventoryAndPurchases() {
 
       return data;
     },
-    [token, activeBaseUrl, logout]
+    [token, isDemoMode, activeBaseUrl, logout]
   );
 
   const loadAll = useCallback(
     async ({ silent = false } = {}) => {
-      if (!token || isFetchingRef.current) return;
+      if ((!token && !isDemoMode) || isFetchingRef.current) return;
       isFetchingRef.current = true;
       if (!silent) setIsSyncing(true);
 
       try {
-        const [prodRes, suppRes, purRes] = await Promise.all([
-          apiFetch("/api/products"),
-          apiFetch("/api/suppliers"),
-          apiFetch("/api/purchases"),
-        ]);
+        let nextProducts = [];
+        let nextSuppliers = [];
+        let nextPurchases = [];
 
-        const nextProducts = Array.isArray(prodRes?.products)
-          ? prodRes.products
-          : Array.isArray(prodRes?.data)
-          ? prodRes.data
-          : Array.isArray(prodRes)
-          ? prodRes
-          : [];
+        if (isDemoMode && window.electronAPI) {
+          const [demoProds, demoSupps, demoPurs] = await Promise.all([
+            window.electronAPI.products?.getAll?.().catch(() => []),
+            window.electronAPI.suppliers?.getAll?.().catch(() => []),
+            window.electronAPI.purchases?.getAll?.().catch(() => []),
+          ]);
 
-        const nextSuppliers = Array.isArray(suppRes?.suppliers)
-          ? suppRes.suppliers
-          : Array.isArray(suppRes?.data)
-          ? suppRes.data
-          : Array.isArray(suppRes)
-          ? suppRes
-          : [];
+          nextProducts = Array.isArray(demoProds) ? demoProds : [];
+          nextSuppliers = Array.isArray(demoSupps) ? demoSupps : [];
+          nextPurchases = Array.isArray(demoPurs) ? demoPurs : [];
+        } else {
+          const [prodRes, suppRes, purRes] = await Promise.all([
+            apiFetch("/api/products"),
+            apiFetch("/api/suppliers"),
+            apiFetch("/api/purchases"),
+          ]);
 
-        const nextPurchases = Array.isArray(purRes?.purchases)
-          ? purRes.purchases
-          : Array.isArray(purRes?.data)
-          ? purRes.data
-          : Array.isArray(purRes)
-          ? purRes
-          : [];
+          nextProducts = Array.isArray(prodRes?.products)
+            ? prodRes.products
+            : Array.isArray(prodRes?.data)
+            ? prodRes.data
+            : Array.isArray(prodRes)
+            ? prodRes
+            : [];
+
+          nextSuppliers = Array.isArray(suppRes?.suppliers)
+            ? suppRes.suppliers
+            : Array.isArray(suppRes?.data)
+            ? suppRes.data
+            : Array.isArray(suppRes)
+            ? suppRes
+            : [];
+
+          nextPurchases = Array.isArray(purRes?.purchases)
+            ? purRes.purchases
+            : Array.isArray(purRes?.data)
+            ? purRes.data
+            : Array.isArray(purRes)
+            ? purRes
+            : [];
+        }
 
         setProducts(nextProducts);
         setSuppliers(nextSuppliers);
@@ -130,7 +153,7 @@ export default function InventoryAndPurchases() {
         if (!silent) setIsSyncing(false);
       }
     },
-    [apiFetch, token]
+    [apiFetch, isDemoMode, token]
   );
 
   useEffect(() => {
@@ -196,10 +219,14 @@ export default function InventoryAndPurchases() {
           stock,
         };
 
-        await apiFetch(`/api/products/${editingId}`, {
-          method: "PUT",
-          body: JSON.stringify(payload),
-        });
+        if (isDemoMode && window.electronAPI?.products?.update) {
+          await window.electronAPI.products.update(payload);
+        } else {
+          await apiFetch(`/api/products/${editingId}`, {
+            method: "PUT",
+            body: JSON.stringify(payload),
+          });
+        }
 
         alert("Product update ho gaya!");
       } else {
@@ -222,10 +249,20 @@ export default function InventoryAndPurchases() {
           note: form.note.trim() || null,
         };
 
-        await apiFetch("/api/products/with-purchase", {
-          method: "POST",
-          body: JSON.stringify(payload),
-        });
+        if (isDemoMode && window.electronAPI?.products?.addWithPurchase) {
+          await window.electronAPI.products.addWithPurchase(payload);
+        } else if (isDemoMode && window.electronAPI?.purchases?.add) {
+          const createdProd = await window.electronAPI.products?.add?.(payload);
+          await window.electronAPI.purchases.add({
+            ...payload,
+            productId: createdProd?.Id ?? createdProd?.id ?? null,
+          });
+        } else {
+          await apiFetch("/api/products/with-purchase", {
+            method: "POST",
+            body: JSON.stringify(payload),
+          });
+        }
 
         alert("Product create aur Purchase entry dono save ho gayi!");
       }
@@ -261,7 +298,11 @@ export default function InventoryAndPurchases() {
     if (!confirm("Kya aap waqai is product ko delete karna chahte hain?")) return;
 
     try {
-      await apiFetch(`/api/products/${id}`, { method: "DELETE" });
+      if (isDemoMode && window.electronAPI?.products?.delete) {
+        await window.electronAPI.products.delete(id);
+      } else {
+        await apiFetch(`/api/products/${id}`, { method: "DELETE" });
+      }
 
       if (editingId === id) cancelEdit();
       await loadAll({ silent: true });

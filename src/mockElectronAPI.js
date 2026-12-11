@@ -5,6 +5,26 @@ const defaultSeedData = () => {
   const todayStr = nowIso.slice(0, 10);
 
   return {
+    users: [
+      {
+        Id: 1,
+        FullName: "Demo Admin",
+        Username: "admin",
+        Email: "admin@demo.local",
+        Role: "admin",
+        IsActive: true,
+        CreatedAt: nowIso,
+      },
+      {
+        Id: 2,
+        FullName: "Zainab Tariq",
+        Username: "staff1",
+        Email: "staff1@demo.local",
+        Role: "user",
+        IsActive: true,
+        CreatedAt: nowIso,
+      },
+    ],
     products: [
       {
         Id: 1,
@@ -230,9 +250,14 @@ function readStore() {
       return seeded;
     }
     const parsed = JSON.parse(raw);
+    const seed = defaultSeedData();
     return {
-      ...defaultSeedData(),
+      ...seed,
       ...parsed,
+      users:
+        Array.isArray(parsed.users) && parsed.users.length > 0
+          ? parsed.users
+          : seed.users,
       products: Array.isArray(parsed.products) ? parsed.products : [],
       customers: Array.isArray(parsed.customers) ? parsed.customers : [],
       udhaarLedger: Array.isArray(parsed.udhaarLedger) ? parsed.udhaarLedger : [],
@@ -242,7 +267,9 @@ function readStore() {
       suppliers: Array.isArray(parsed.suppliers) ? parsed.suppliers : [],
       purchases: Array.isArray(parsed.purchases) ? parsed.purchases : [],
       purchaseItems: Array.isArray(parsed.purchaseItems) ? parsed.purchaseItems : [],
-      supplierPayments: Array.isArray(parsed.supplierPayments) ? parsed.supplierPayments : [],
+      supplierPayments: Array.isArray(parsed.supplierPayments)
+        ? parsed.supplierPayments
+        : [],
     };
   } catch {
     const seeded = defaultSeedData();
@@ -391,6 +418,97 @@ const delay = (ms = 60) => new Promise((res) => setTimeout(res, ms));
 export const mockElectronAPI = {
   appName: "Shop Management System (Live Demo)",
   electronVersion: "demo-web",
+
+  users: {
+    async getAll() {
+      await delay();
+      const store = readStore();
+      return [...(store.users || [])]
+        .sort((a, b) => Number(b.Id) - Number(a.Id))
+        .map(({ PasswordHash, ...safeUser }) => safeUser);
+    },
+    async create(u = {}) {
+      await delay();
+      const store = readStore();
+      const fullName = String(u.fullName ?? u.FullName ?? "").trim();
+      const username = String(u.username ?? u.Username ?? "")
+        .trim()
+        .toLowerCase();
+      const email = String(u.email ?? u.Email ?? "")
+        .trim()
+        .toLowerCase();
+      const password = String(u.password ?? "");
+      const role = u.role === "admin" ? "admin" : "user";
+
+      if (!fullName || !username || !email || password.length < 8) {
+        throw new Error(
+          "Full name, username, email aur kam az kam 8 chars ka password zaroori hai."
+        );
+      }
+
+      const duplicate = (store.users || []).find(
+        (item) =>
+          String(item.Username).toLowerCase() === username ||
+          String(item.Email).toLowerCase() === email
+      );
+      if (duplicate) {
+        throw new Error("Is username ya email ka user pehle se mojood hai.");
+      }
+
+      const nowIso = new Date().toISOString();
+      const row = {
+        Id: nextId(store.users),
+        FullName: fullName,
+        Username: username,
+        Email: email,
+        Role: role,
+        IsActive: true,
+        CreatedAt: nowIso,
+        UpdatedAt: nowIso,
+      };
+      store.users.push(row);
+      writeStore(store);
+      return { success: true, message: "Naya user ban gaya!", user: row };
+    },
+    async updateStatus(id, isActive) {
+      await delay();
+      const store = readStore();
+      store.users = (store.users || []).map((item) =>
+        Number(item.Id) === Number(id)
+          ? {
+              ...item,
+              IsActive: Boolean(isActive),
+              UpdatedAt: new Date().toISOString(),
+            }
+          : item
+      );
+      writeStore(store);
+      return { success: true, message: "Status update ho gaya." };
+    },
+    async resetPassword(id, newPassword) {
+      await delay();
+      if (!newPassword || String(newPassword).length < 8) {
+        throw new Error("Naya password kam az kam 8 characters ka ho.");
+      }
+      const store = readStore();
+      store.users = (store.users || []).map((item) =>
+        Number(item.Id) === Number(id)
+          ? { ...item, UpdatedAt: new Date().toISOString() }
+          : item
+      );
+      writeStore(store);
+      return { success: true, message: "Password reset ho gaya." };
+    },
+    async delete(id) {
+      await delay();
+      const store = readStore();
+      store.users = (store.users || []).filter(
+        (item) => Number(item.Id) !== Number(id)
+      );
+      writeStore(store);
+      return { success: true, message: "User delete ho gaya." };
+    },
+  },
 
   products: {
     async getAll() {

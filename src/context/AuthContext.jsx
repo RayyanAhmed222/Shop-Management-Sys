@@ -48,9 +48,10 @@ function readStoredUser() {
 }
 
 function isDemoModeActive() {
-  if (typeof window === "undefined" || !window.electronAPI) return false;
-  if (window.electronAPI.electronVersion === "demo-web") return true;
-  if (window.electronAPI.dbConfig?.get) return true;
+  if (import.meta.env.VITE_DEMO_MODE === "true") return true;
+  if (typeof window !== "undefined" && Boolean(window.electronAPI)) {
+    return true;
+  }
   return false;
 }
 
@@ -71,6 +72,13 @@ export function AuthProvider({ children }) {
     return readStoredUser();
   });
   const [authLoading, setAuthLoading] = useState(false);
+
+  useEffect(() => {
+    if (demoActive) {
+      setToken(DEMO_ADMIN_TOKEN);
+      setUser(DEMO_ADMIN_USER);
+    }
+  }, [demoActive]);
 
   const saveSession = useCallback((newToken, newUser) => {
     const cleanToken = String(newToken || "");

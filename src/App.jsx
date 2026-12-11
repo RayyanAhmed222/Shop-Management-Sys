@@ -33,19 +33,27 @@ function RoleRoute({ allowedRoles, children }) {
 }
 
 function ShopAppShell() {
-  const { isAuthenticated, isAdmin, logout } = useAuth();
+  const { isAuthenticated, isAdmin, user, logout } = useAuth();
 
   useEffect(() => {
+    if (user?.demo) return;
+
     function onUnhandledRejection(event) {
-      const msg = String(event?.reason?.message || event?.reason || "");
-      if (msg.includes("401") || msg.toLowerCase().includes("unauthorized")) {
+      const msg = String(event?.reason?.message || event?.reason || "").toLowerCase();
+      if (
+        msg.includes("http 401") ||
+        msg.includes("401 unauthorized") ||
+        msg.includes("unauthorized") ||
+        msg.includes("session expire")
+      ) {
         logout();
       }
     }
+
     window.addEventListener("unhandledrejection", onUnhandledRejection);
     return () =>
       window.removeEventListener("unhandledrejection", onUnhandledRejection);
-  }, [logout]);
+  }, [logout, user?.demo]);
 
   if (!isAuthenticated) {
     return <Login />;

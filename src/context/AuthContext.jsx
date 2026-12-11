@@ -15,6 +15,16 @@ const SERVER_URL_KEY = "shop_api_base_url";
 const DEFAULT_API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:5000";
 
+const DEMO_ADMIN_TOKEN = "demo-admin-token";
+const DEMO_ADMIN_USER = {
+  id: 1,
+  username: "admin",
+  fullName: "Demo Admin",
+  email: "admin@demo.local",
+  role: "admin",
+  demo: true,
+};
+
 export function normalizeBaseUrl(rawUrl) {
   const trimmed = String(rawUrl || "").trim().replace(/\/+$/, "");
   return trimmed || DEFAULT_API_BASE_URL;
@@ -37,55 +47,29 @@ function readStoredUser() {
   }
 }
 
-async function isDemoEnvironment() {
+function isDemoModeActive() {
   if (typeof window === "undefined" || !window.electronAPI) return false;
   if (window.electronAPI.electronVersion === "demo-web") return true;
-  try {
-    const cfg = await window.electronAPI.dbConfig?.get?.();
-    if (cfg?.mode === "demo") return true;
-  } catch {
-    // ignore
-  }
+  if (window.electronAPI.dbConfig?.get) return true;
   return false;
 }
 
-async function resolveDemoUser(identifier) {
-  const cleanId = String(identifier || "").trim().toLowerCase();
-  const isStaff =
-    cleanId.includes("staff") ||
-    cleanId.includes("user") ||
-    cleanId.includes("cashier");
-
-  let shopTitle = "Shop Management System (Live Demo)";
-  try {
-    if (typeof window !== "undefined" && window.electronAPI?.appName) {
-      shopTitle = window.electronAPI.appName;
-    }
-  } catch {
-    // ignore
-  }
-
-  return {
-    id: isStaff ? 2 : 1,
-    username: isStaff ? "staff1" : "admin",
-    fullName: isStaff ? "Demo Staff" : "Demo Admin",
-    email: isStaff ? "staff@demo.local" : "admin@demo.local",
-    role: isStaff ? "user" : "admin",
-    demo: true,
-    shopName: shopTitle,
-  };
-}
-
 export function AuthProvider({ children }) {
+  const demoActive = isDemoModeActive();
+
   const [serverUrl, setServerUrl] = useState(() => getStoredApiBaseUrl());
   const [token, setToken] = useState(() => {
+    if (demoActive) return DEMO_ADMIN_TOKEN;
     try {
       return localStorage.getItem(TOKEN_KEY) || "";
     } catch {
       return "";
     }
   });
-  const [user, setUser] = useState(() => readStoredUser());
+  const [user, setUser] = useState(() => {
+    if (demoActive) return DEMO_ADMIN_USER;
+    return readStoredUser();
+  });
   const [authLoading, setAuthLoading] = useState(false);
 
   const saveSession = useCallback((newToken, newUser) => {
@@ -109,6 +93,11 @@ export function AuthProvider({ children }) {
   }, []);
 
   const logout = useCallback(() => {
+    if (demoActive) {
+      setToken(DEMO_ADMIN_TOKEN);
+      setUser(DEMO_ADMIN_USER);
+      return;
+    }
     setToken("");
     setUser(null);
     try {
@@ -117,7 +106,7 @@ export function AuthProvider({ children }) {
     } catch {
       // ignore storage errors
     }
-  }, []);
+  }, [demoActive]);
 
   const updateServerUrl = useCallback(
     (nextUrl) => {
@@ -128,22 +117,22 @@ export function AuthProvider({ children }) {
       } catch {
         // ignore storage errors
       }
-      logout();
+      if (!demoActive) {
+        logout();
+      }
     },
-    [logout]
+    [demoActive, logout]
   );
 
   const login = useCallback(
     async (identifier, password) => {
+      if (demoActive) {
+        saveSession(DEMO_ADMIN_TOKEN, DEMO_ADMIN_USER);
+        return DEMO_ADMIN_USER;
+      }
+
       setAuthLoading(true);
       try {
-        const demoMode = await isDemoEnvironment();
-        if (demoMode) {
-          const demoUser = await resolveDemoUser(identifier);
-          saveSession("demo-local-token", demoUser);
-          return demoUser;
-        }
-
         const baseUrl = normalizeBaseUrl(serverUrl);
         const res = await fetch(`${baseUrl}/api/auth/login`, {
           method: "POST",
@@ -173,10 +162,12 @@ export function AuthProvider({ children }) {
         setAuthLoading(false);
       }
     },
-    [saveSession, serverUrl]
+    [demoActive, saveSession, serverUrl]
   );
 
   useEffect(() => {
+    if (demoActive) return;
+
     function handleUnauthorized() {
       logout();
     }
@@ -197,10 +188,10 @@ export function AuthProvider({ children }) {
       window.removeEventListener("shop:unauthorized", handleUnauthorized);
       window.removeEventListener("storage", handleStorageChange);
     };
-  }, [logout]);
+  }, [demoActive, logout]);
 
-  const isAuthenticated = Boolean(token && user);
-  const role = user?.role || null;
+  const isAuthenticated = demoActive ? true : Boolean(token && user);
+  const role = demoActive ? "admin" : user?.role || null;
   const isAdmin = role === "admin";
 
   return (

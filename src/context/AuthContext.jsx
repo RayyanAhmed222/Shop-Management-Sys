@@ -37,6 +37,18 @@ function readStoredUser() {
   }
 }
 
+async function isDemoEnvironment() {
+  if (typeof window === "undefined" || !window.electronAPI) return false;
+  if (window.electronAPI.electronVersion === "demo-web") return true;
+  try {
+    const cfg = await window.electronAPI.dbConfig?.get?.();
+    if (cfg?.mode === "demo") return true;
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
 async function resolveDemoUser(identifier) {
   const cleanId = String(identifier || "").trim().toLowerCase();
   const isStaff =
@@ -44,13 +56,13 @@ async function resolveDemoUser(identifier) {
     cleanId.includes("user") ||
     cleanId.includes("cashier");
 
-  let shopTitle = "Shop Demo";
+  let shopTitle = "Shop Management System (Live Demo)";
   try {
     if (typeof window !== "undefined" && window.electronAPI?.appName) {
       shopTitle = window.electronAPI.appName;
     }
   } catch {
-    // ignore demo lookup errors
+    // ignore
   }
 
   return {
@@ -125,6 +137,13 @@ export function AuthProvider({ children }) {
     async (identifier, password) => {
       setAuthLoading(true);
       try {
+        const demoMode = await isDemoEnvironment();
+        if (demoMode) {
+          const demoUser = await resolveDemoUser(identifier);
+          saveSession("demo-local-token", demoUser);
+          return demoUser;
+        }
+
         const baseUrl = normalizeBaseUrl(serverUrl);
         const res = await fetch(`${baseUrl}/api/auth/login`, {
           method: "POST",
@@ -150,21 +169,6 @@ export function AuthProvider({ children }) {
 
         saveSession(data.token, data.user);
         return data.user;
-      } catch (err) {
-        const hasDemoApi =
-          typeof window !== "undefined" && Boolean(window.electronAPI);
-        const isNetworkFailure =
-          err instanceof TypeError ||
-          String(err?.message || "")
-            .toLowerCase()
-            .includes("fetch");
-
-        if (hasDemoApi && isNetworkFailure) {
-          const demoUser = await resolveDemoUser(identifier);
-          saveSession("demo-local-token", demoUser);
-          return demoUser;
-        }
-        throw err;
       } finally {
         setAuthLoading(false);
       }
